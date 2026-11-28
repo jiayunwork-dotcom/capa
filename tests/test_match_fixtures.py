@@ -446,7 +446,9 @@ def render_matches(fixture: MatchFixture, matches: Mapping[str, Any]) -> dict[st
     return {
         rule_name: [address for address, _ in results]
         for rule_name, results in matches.items()
-        if rule_name in fixture.ruleset and not fixture.ruleset[rule_name].is_subscope_rule()
+        if rule_name in fixture.ruleset
+        and not fixture.ruleset[rule_name].is_subscope_rule()
+        and not fixture.ruleset[rule_name].is_sequence_rule()
     }
 
 

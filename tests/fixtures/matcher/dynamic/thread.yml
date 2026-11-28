@@ -36,3 +36,216 @@
       call: 2: api(WriteFile)
   expect:
     matches: {}
+
+- name: sequence-basic-order
+  description: sequence matches an ordered chain within one thread
+  rules:
+    - name: ordered-create-write
+      scopes:
+        dynamic: thread
+      features:
+        - and:
+            - sequence:
+                - max-span: 4
+                - api: CreateFileW
+                - api: WriteFile
+  features: |
+    proc: sample.exe (pid=3052)
+     thread: 3064
+      call: 1: api(CreateFileW)
+      call: 2: api(WriteFile)
+  expect:
+    matches:
+      ordered-create-write:
+        - "process{pid:3052,tid:3064}"
+
+- name: sequence-wrong-order
+  description: sequence does not match when the calls occur in the reverse order
+  rules:
+    - name: ordered-create-write-reverse
+      scopes:
+        dynamic: thread
+      features:
+        - and:
+            - sequence:
+                - max-span: 4
+                - api: CreateFileW
+                - api: WriteFile
+  features: |
+    proc: sample.exe (pid=3052)
+     thread: 3064
+      call: 1: api(WriteFile)
+      call: 2: api(CreateFileW)
+  expect:
+    matches: {}
+
+- name: sequence-span-too-wide
+  description: sequence does not match when first and last call are too far apart
+  rules:
+    - name: ordered-create-write-span
+      scopes:
+        dynamic: thread
+      features:
+        - and:
+            - sequence:
+                - max-span: 3
+                - api: CreateFileW
+                - api: WriteFile
+  features: |
+    proc: sample.exe (pid=3052)
+     thread: 3064
+      call: 1: api(CreateFileW)
+      call: 2: api(GetSystemInfo)
+      call: 3: api(GetSystemInfo)
+      call: 4: api(WriteFile)
+  expect:
+    matches: {}
+
+- name: sequence-every-ending-call
+  description: sequence reports one match per call that can end a complete chain
+  rules:
+    - name: repeated-chain
+      scopes:
+        dynamic: thread
+      features:
+        - and:
+            - sequence:
+                - max-span: 4
+                - api: CreateFileW
+                - api: WriteFile
+  features: |
+    proc: sample.exe (pid=3052)
+     thread: 3064
+      call: 1: api(CreateFileW)
+      call: 2: api(WriteFile)
+      call: 3: api(WriteFile)
+  expect:
+    matches:
+      repeated-chain:
+        - "process{pid:3052,tid:3064}"
+
+- name: sequence-three-segments-with-gap
+  description: sequence matches with non-adjacent calls and picks the smallest tuple
+  rules:
+    - name: three-step
+      scopes:
+        dynamic: thread
+      features:
+        - and:
+            - sequence:
+                - max-span: 8
+                - api: CreateFileW
+                - api: WriteFile
+                - api: CloseHandle
+  features: |
+    proc: sample.exe (pid=3052)
+     thread: 3064
+      call: 1: api(CreateFileW)
+      call: 2: api(GetSystemInfo)
+      call: 3: api(WriteFile)
+      call: 4: api(GetSystemInfo)
+      call: 5: api(CloseHandle)
+  expect:
+    matches:
+      three-step:
+        - "process{pid:3052,tid:3064}"
+
+- name: sequence-addresses-independent-of-positions
+  description: span is measured in traversal positions, not call address ids
+  rules:
+    - name: unordered-addresses
+      scopes:
+        dynamic: thread
+      features:
+        - and:
+            - sequence:
+                - max-span: 3
+                - api: CreateFileW
+                - api: WriteFile
+  features: |
+    proc: sample.exe (pid=3052)
+     thread: 3064
+      call: 100: api(CreateFileW)
+      call: 101: api(GetSystemInfo)
+      call: 102: api(WriteFile)
+  expect:
+    matches:
+      unordered-addresses:
+        - "process{pid:3052,tid:3064}"
+
+- name: sequence-address-id-gap-does-not-count
+  description: call id gaps do not widen the position-based span window
+  rules:
+    - name: id-gap-chain
+      scopes:
+        dynamic: thread
+      features:
+        - and:
+            - sequence:
+                - max-span: 2
+                - api: CreateFileW
+                - api: WriteFile
+  features: |
+    proc: sample.exe (pid=3052)
+     thread: 3064
+      call: 100: api(CreateFileW)
+      call: 200: api(WriteFile)
+  expect:
+    matches:
+      id-gap-chain:
+        - "process{pid:3052,tid:3064}"
+
+- name: sequence-cross-thread-no-match
+  description: sequence does not match when segments are split across threads
+  rules:
+    - name: sequence-split-threads
+      scopes:
+        dynamic: thread
+      features:
+        - and:
+            - sequence:
+                - max-span: 4
+                - api: CreateFileW
+                - api: WriteFile
+  features: |
+    proc: sample.exe (pid=3052)
+     thread: 3064
+      call: 1: api(CreateFileW)
+     thread: 3065
+      call: 2: api(WriteFile)
+  expect:
+    matches: {}
+
+- name: sequence-match-call-rule
+  description: sequence segments can match call-scoped rules and namespaces
+  rules:
+    - name: write call rule
+      namespace: chain/ops
+      scopes:
+        dynamic: call
+      features:
+        - and:
+            - api: WriteFile
+    - name: sequence-using-match
+      scopes:
+        dynamic: thread
+      features:
+        - and:
+            - sequence:
+                - max-span: 4
+                - api: CreateFileW
+                - match: write call rule
+                - match: chain/ops
+  features: |
+    proc: sample.exe (pid=3052)
+     thread: 3064
+      call: 1: api(CreateFileW)
+      call: 2: api(WriteFile)
+      call: 3: api(WriteFile)
+  expect:
+    matches:
+      write call rule:
+        - 2
+        - 3
+      sequence-using-match:
+        - "process{pid:3052,tid:3064}"

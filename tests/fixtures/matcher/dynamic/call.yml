@@ -51,3 +51,82 @@
       call: 9: api(GetSystemInfo)
   expect:
     matches: {}
+
+- name: sequence-segment-compound-condition
+  description: sequence segments support and/or/not/count within a single call boundary
+  rules:
+    - name: compound-segment-chain
+      scopes:
+        dynamic: thread
+      features:
+        - and:
+            - sequence:
+                - max-span: 4
+                - and:
+                    - api: CreateFileW
+                    - or:
+                        - string: "kernel32.dll"
+                        - string: "api-ms-win-core-file-l1-1-0.dll"
+                - and:
+                    - api: WriteFile
+                    - count(api(WriteFile)): 1
+                - not:
+                    - api: CloseHandle
+  features: |
+    proc: sample.exe (pid=3052)
+     thread: 3064
+      call: 1: api(CreateFileW)
+      call: 1: string(kernel32.dll)
+      call: 2: api(WriteFile)
+      call: 3: api(GetSystemInfo)
+  expect:
+    matches:
+      compound-segment-chain:
+        - "process{pid:3052,tid:3064}"
+
+- name: sequence-segment-respects-call-boundary
+  description: a segment only matches when its condition holds within one call
+  rules:
+    - name: boundary-segment-chain
+      scopes:
+        dynamic: thread
+      features:
+        - and:
+            - sequence:
+                - max-span: 4
+                - api: CreateFileW
+                - and:
+                    - api: WriteFile
+                    - string: payload
+  features: |
+    proc: sample.exe (pid=3052)
+     thread: 3064
+      call: 1: api(CreateFileW)
+      call: 2: api(WriteFile)
+      call: 3: string(payload)
+  expect:
+    matches: {}
+
+- name: sequence-adjacent-endpoints
+  description: immediately adjacent calls form a chain and each ending call is reported
+  rules:
+    - name: adjacent-chain
+      scopes:
+        dynamic: thread
+      features:
+        - and:
+            - sequence:
+                - max-span: 2
+                - api: CreateFileW
+                - api: WriteFile
+  features: |
+    proc: sample.exe (pid=3052)
+     thread: 3064
+      call: 1: api(CreateFileW)
+      call: 2: api(WriteFile)
+      call: 3: api(CreateFileW)
+      call: 4: api(WriteFile)
+  expect:
+    matches:
+      adjacent-chain:
+        - "process{pid:3052,tid:3064}"

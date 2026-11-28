@@ -41,3 +41,47 @@ You can check the version of capa you're currently using like this:
 $ capa --version
 capa 10.0.0
 ```
+
+#### ordered call sequences (dynamic analysis)
+
+Dynamic rules can express an *ordered* chain of conditions with a `sequence`
+statement. Each segment of a sequence is evaluated against the features of
+exactly one call, so unlike a `span of calls` rule the order of the calls
+matters: the segments must be satisfied by strictly increasing calls within the
+same thread.
+
+`sequence` is available in dynamic `thread` rules (and inside a `thread`
+subscope of `process`/`file` rules). It requires:
+
+  - at least two ordered segments, and
+  - a `max-span` positive integer: a chain at call positions
+    `p0, p1, ..., pn` (numbered from zero in extractor traversal order) is
+    accepted only when `pn - p0 < max-span`.
+
+Each segment supports the same grammar as a `call` rule, including `api`,
+`string`, `and`, `or`, `not`, `count(...)`, and `match` references to call-scoped
+rules or namespaces.
+
+```yaml
+rule:
+  meta:
+    name: open then write a file
+    scopes:
+      static: unsupported
+      dynamic: thread
+  features:
+    - and:
+      - sequence:
+        - max-span: 8
+        - api: CreateFileW
+        - and:
+            - api: WriteFile
+            - string: "payload"
+        - api: CloseHandle
+```
+
+capa reports one match for every call that can end a complete chain. When
+several chains end at the same call, the chain with the lexicographically
+smallest position tuple is selected and its per-segment call addresses and
+condition evidence are recorded in the result document. Chains never combine
+calls from different threads, processes, or analyses.

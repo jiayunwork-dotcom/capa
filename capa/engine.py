@@ -261,6 +261,43 @@ class Subscope(Statement):
         raise ValueError("cannot evaluate a subscope directly!")
 
 
+class Sequence(Statement):
+    """
+    a sequence element is an ordered chain of conditions, each evaluated within a single call.
+
+    it is a placeholder in a rule - it should not be evaluated directly.
+    the engine preprocesses rules to extract sequence statements into their own
+    thread-scoped rules, which are matched by `capa.capabilities.dynamic.SequenceMatcher`.
+
+    args:
+      segments: the ordered conditions, one per call in the chain.
+      max_span: maximum difference between the position of the last and first
+        call in a chain. must be a positive integer. a chain at positions
+        (p0, ..., pn) is valid only when `pn - p0 < max_span`.
+    """
+
+    def __init__(self, segments, max_span: int, description=None):
+        super().__init__(description=description)
+        self.segments = segments
+        self.max_span = max_span
+
+    @property
+    def children(self):
+        # exposed as `children` so generic tree traversal (dependency analysis,
+        # feature extraction, optimizer) visits the segments in their fixed order.
+        return self.segments
+
+    def evaluate(self, features: FeatureSet, short_circuit=True):
+        raise ValueError("cannot evaluate a sequence directly!")
+
+    def __str__(self):
+        segments = ",".join(map(str, self.segments))
+        if self.description:
+            return f"sequence({segments}, max-span={self.max_span} = {self.description})"
+        else:
+            return f"sequence({segments}, max-span={self.max_span})"
+
+
 # mapping from rule name to list of: (location of match, result object)
 #
 # used throughout matching and rendering to collection the results

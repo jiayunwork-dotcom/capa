@@ -320,6 +320,17 @@ def statement_to_pb2(statement: rd.Statement) -> capa_pb2.StatementNode:
             type="statement",
         )
 
+    elif isinstance(statement, rd.SequenceStatement):
+        # the generated protobuf schema has no dedicated sequence node,
+        # so render it as a compound `and` node carrying the span in its description.
+        description = f"sequence max-span={statement.max_span}"
+        if statement.description:
+            description = f"{description} = {statement.description}"
+        return capa_pb2.StatementNode(
+            compound=capa_pb2.CompoundStatement(type="and", description=description),
+            type="statement",
+        )
+
     else:
         assert_never(statement)
 

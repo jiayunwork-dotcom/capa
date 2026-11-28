@@ -198,11 +198,19 @@ class SubscopeStatement(StatementModel):
     scope: capa.rules.Scope
 
 
+class SequenceStatement(StatementModel):
+    type: Literal["sequence"] = "sequence"
+    description: Optional[str] = None
+    # maximum difference between the positions of the first and last segment calls.
+    max_span: int
+
+
 Statement = Union[
     # Note! order matters, see #1161
     RangeStatement,
     SomeStatement,
     SubscopeStatement,
+    SequenceStatement,
     CompoundStatement,
 ]
 
@@ -238,6 +246,12 @@ def statement_from_capa(node: capa.engine.Statement) -> Statement:
         return SubscopeStatement(
             description=node.description,
             scope=capa.rules.Scope(node.scope),
+        )
+
+    elif isinstance(node, capa.engine.Sequence):
+        return SequenceStatement(
+            description=node.description,
+            max_span=node.max_span,
         )
 
     else:
@@ -301,6 +315,13 @@ def node_to_capa(
                 description=node.statement.description, scope=node.statement.scope, child=children[0]
             )
 
+        elif isinstance(node.statement, SequenceStatement):
+            return capa.engine.Sequence(
+                description=node.statement.description,
+                max_span=node.statement.max_span,
+                segments=children,
+            )
+
         else:
             assert_never(node.statement)
 
@@ -346,6 +367,14 @@ class Match(FrozenModel):
             locations = list(map(frz.Address.from_capa, result.locations))
         elif isinstance(node, StatementNode) and isinstance(node.statement, RangeStatement) and success:
             locations = list(map(frz.Address.from_capa, result.locations))
+        elif isinstance(node, StatementNode) and isinstance(node.statement, SequenceStatement) and success:
+            # the ordered calls that satisfy the segments (one address per
+            # segment), reconstructed in segment order from the child results.
+            # result.locations alone is an unordered (and possibly deduplicated)
+            # set, so it cannot preserve the chain ordering by itself.
+            locations = [
+                frz.Address.from_capa(next(iter(child.locations))) for child in result.children if child.locations
+            ]
 
         captures = {}
         if isinstance(result.statement, (capa.features.common._MatchedSubstring, capa.features.common._MatchedRegex)):
@@ -757,11 +786,17 @@ class ResultDocument(FrozenModel):
         suspicious_evidence=None,
         max_support: Optional[int] = None,
     ) -> "ResultDocument":
+        # expand lazy sequence match evidence before rendering the tree,
+        # so every sequence match carries its ordered segment results.
+        import capa.capabilities.dynamic as dynamic
+
+        dynamic.materialize_sequence_results(capabilities, rules)
+
         rule_matches: dict[str, RuleMatches] = {}
         for rule_name, matches in capabilities.items():
             rule = rules[rule_name]
 
-            if rule.meta.get("capa/subscope-rule"):
+            if rule.meta.get("capa/subscope-rule") or rule.meta.get("capa/sequence-rule"):
                 continue
 
             rule_matches[rule_name] = RuleMatches(

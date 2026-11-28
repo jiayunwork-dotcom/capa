@@ -141,6 +141,14 @@ def render_statement(
             console.write(f" = {statement.description}")
         console.writeln()
 
+    elif isinstance(statement, rd.SequenceStatement):
+        # emit `sequence (max-span 32):` followed by the ordered segment children
+        console.write(f"sequence (max-span {statement.max_span})")
+        console.write(":")
+        if statement.description:
+            console.write(f" = {statement.description}")
+        console.writeln()
+
     elif isinstance(statement, (rd.CompoundStatement)):
         # emit `and:`  `or:`  `optional:`  `not:`
         console.write(statement.type)

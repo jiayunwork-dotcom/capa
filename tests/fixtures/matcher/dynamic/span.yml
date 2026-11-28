@@ -314,3 +314,154 @@
         - 13
       has VEH runtime linking:
         - 11
+
+- name: sequence-vs-unordered-span
+  description: span of calls ignores order while sequence requires ordered segments
+  rules:
+    - name: unordered-window
+      scopes:
+        dynamic: span of calls
+      features:
+        - and:
+            - api: CreateFileW
+            - api: WriteFile
+    - name: ordered-chain
+      scopes:
+        dynamic: thread
+      features:
+        - and:
+            - sequence:
+                - max-span: 4
+                - api: CreateFileW
+                - api: WriteFile
+  features: |
+    proc: sample.exe (pid=3052)
+     thread: 3064
+      call: 1: api(WriteFile)
+      call: 2: api(CreateFileW)
+  expect:
+    matches:
+      unordered-window:
+        - 2
+
+- name: sequence-within-span-window
+  description: sequence and span of calls both match when the ordered chain fits the window
+  rules:
+    - name: unordered-window-2
+      scopes:
+        dynamic: span of calls
+      features:
+        - and:
+            - api: CreateFileW
+            - api: WriteFile
+    - name: ordered-chain-2
+      scopes:
+        dynamic: thread
+      features:
+        - and:
+            - sequence:
+                - max-span: 4
+                - api: CreateFileW
+                - api: WriteFile
+  features: |
+    proc: sample.exe (pid=3052)
+     thread: 3064
+      call: 1: api(CreateFileW)
+      call: 2: api(WriteFile)
+  expect:
+    matches:
+      unordered-window-2:
+        - 2
+      ordered-chain-2:
+        - "process{pid:3052,tid:3064}"
+
+- name: sequence-boundary-exactly-fits
+  description: sequence matches when last-minus-first position equals max-span minus one
+  rules:
+    - name: boundary-chain
+      scopes:
+        dynamic: thread
+      features:
+        - and:
+            - sequence:
+                - max-span: 3
+                - api: CreateFileW
+                - api: WriteFile
+  features: |
+    proc: sample.exe (pid=3052)
+     thread: 3064
+      call: 1: api(CreateFileW)
+      call: 2: api(GetSystemInfo)
+      call: 3: api(WriteFile)
+  expect:
+    matches:
+      boundary-chain:
+        - "process{pid:3052,tid:3064}"
+
+- name: sequence-boundary-off-by-one
+  description: sequence does not match when last-minus-first position equals max-span
+  rules:
+    - name: boundary-off-chain
+      scopes:
+        dynamic: thread
+      features:
+        - and:
+            - sequence:
+                - max-span: 3
+                - api: CreateFileW
+                - api: WriteFile
+  features: |
+    proc: sample.exe (pid=3052)
+     thread: 3064
+      call: 1: api(CreateFileW)
+      call: 2: api(GetSystemInfo)
+      call: 3: api(GetSystemInfo)
+      call: 4: api(WriteFile)
+  expect:
+    matches: {}
+
+- name: sequence-multiple-chains-smallest-tuple
+  description: when several chains end at one call, the lexicographically smallest tuple is selected
+  rules:
+    - name: smallest-tuple-chain
+      scopes:
+        dynamic: thread
+      features:
+        - and:
+            - sequence:
+                - max-span: 6
+                - api: CreateFileW
+                - api: WriteFile
+  features: |
+    proc: sample.exe (pid=3052)
+     thread: 3064
+      call: 1: api(CreateFileW)
+      call: 2: api(CreateFileW)
+      call: 3: api(WriteFile)
+      call: 4: api(WriteFile)
+  expect:
+    matches:
+      smallest-tuple-chain:
+        - "process{pid:3052,tid:3064}"
+
+- name: sequence-cross-process-no-match
+  description: sequence cannot combine calls from different processes
+  rules:
+    - name: cross-process-chain
+      scopes:
+        dynamic: thread
+      features:
+        - and:
+            - sequence:
+                - max-span: 8
+                - api: CreateFileW
+                - api: WriteFile
+  features: |
+    proc: sample.exe (pid=3052)
+     thread: 3064
+      call: 1: api(CreateFileW)
+    proc: other.exe (pid=3053)
+     thread: 4000
+      call: 2: api(WriteFile)
+  expect:
+    matches: {}

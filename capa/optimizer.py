@@ -73,6 +73,14 @@ def get_node_cost(node):
 def optimize_statement(statement):
     # this routine operates in-place
 
+    if isinstance(statement, ceng.Sequence):
+        # the order of sequence segments is semantically significant:
+        # each segment is evaluated within its own call, in the given order.
+        # optimize the segment internals, but never reorder the segments themselves.
+        for segment in statement.segments:
+            optimize_statement(segment)
+        return
+
     if isinstance(statement, (ceng.And, ceng.Or, ceng.Some)):
         # has .children
         statement.children = sorted(statement.children, key=get_node_cost)

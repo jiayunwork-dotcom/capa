@@ -734,6 +734,8 @@ class SymbolicEvaluator:
             expr = BoolExpr.at_least(terms, node.count, self.max_support)
         elif isinstance(node, capa.engine.Subscope):
             raise ValueError("subscope statements are compiled into match rules before matching")
+        elif isinstance(node, capa.engine.Sequence):
+            raise ValueError("sequence statements are compiled into match rules before matching")
         else:
             raise ValueError(f"unsupported statement: {node}")
 

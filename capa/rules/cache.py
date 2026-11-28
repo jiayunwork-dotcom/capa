@@ -105,7 +105,7 @@ class RuleCache:
 def get_ruleset_content(ruleset: capa.rules.RuleSet) -> list[bytes]:
     rule_contents = []
     for rule in ruleset.rules.values():
-        if rule.is_subscope_rule():
+        if rule.is_subscope_rule() or rule.is_sequence_rule():
             continue
         rule_contents.append(rule.definition.encode("utf-8"))
     return rule_contents

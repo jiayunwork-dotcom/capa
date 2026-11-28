@@ -38,3 +38,50 @@
       call: 2: api(WriteFile)
   expect:
     matches: {}
+
+- name: process-via-thread-sequence
+  description: process rules use thread subscopes containing ordered sequences
+  rules:
+    - name: ordered chain in a thread
+      scopes:
+        dynamic: process
+      features:
+        - and:
+            - thread:
+                - and:
+                    - sequence:
+                        - max-span: 4
+                        - api: CreateFileW
+                        - api: WriteFile
+  features: |
+    proc: sample.exe (pid=3052)
+     thread: 3064
+      call: 1: api(CreateFileW)
+      call: 2: api(WriteFile)
+  expect:
+    matches:
+      ordered chain in a thread:
+        - "process{pid:3052}"
+
+- name: process-sequence-cross-thread
+  description: sequence inside a thread subscope cannot combine calls from different threads
+  rules:
+    - name: ordered chain split across threads
+      scopes:
+        dynamic: process
+      features:
+        - and:
+            - thread:
+                - and:
+                    - sequence:
+                        - max-span: 4
+                        - api: CreateFileW
+                        - api: WriteFile
+  features: |
+    proc: sample.exe (pid=3052)
+     thread: 3064
+      call: 1: api(CreateFileW)
+     thread: 3065
+      call: 2: api(WriteFile)
+  expect:
+    matches: {}

@@ -1028,6 +1028,42 @@ def build_statements(d, scopes: Scopes):
             description=description,
         )
 
+    elif key == "sequence":
+        # a sequence is an ordered chain of conditions, each evaluated within a single call.
+        # it is only available for dynamic analysis and gets compiled into a dedicated
+        # thread-scoped sequence rule during subscope extraction.
+        if scopes.dynamic is None or not is_subscope_compatible(scopes.dynamic, Scope.THREAD):
+            raise InvalidRule(
+                "`sequence` supported only for dynamic `thread`, `process`, and `file` scopes "
+                "(use a `thread` subscope from process/file rules)"
+            )
+
+        entries = list(d[key])
+        max_span_entries = [e for e in entries if isinstance(e, dict) and "max-span" in e]
+        if len(max_span_entries) != 1:
+            raise InvalidRule("`sequence` must contain exactly one `max-span` entry")
+        if len(max_span_entries[0]) != 1:
+            raise InvalidRule("`max-span` entry must not contain other keys")
+
+        max_span = max_span_entries[0]["max-span"]
+        if not isinstance(max_span, int) or isinstance(max_span, bool) or max_span < 1:
+            raise InvalidRule("`sequence` `max-span` must be a positive integer")
+
+        segment_docs = [e for e in entries if e is not max_span_entries[0]]
+        if len(segment_docs) < 2:
+            raise InvalidRule("`sequence` must contain at least two ordered segments")
+
+        if max_span < len(segment_docs):
+            raise InvalidRule(
+                f"`sequence` `max-span` ({max_span}) must be at least the number of segments ({len(segment_docs)})"
+            )
+
+        # each segment is evaluated against the features of a single call,
+        # so the segment grammar is the call scope grammar.
+        segments = [build_statements(segment_doc, Scopes(dynamic=Scope.CALL)) for segment_doc in segment_docs]
+
+        return ceng.Sequence(segments, max_span, description=description)
+
     elif key == "function":
         if not is_subscope_compatible(scopes.static, Scope.FUNCTION):
             raise InvalidRule("`function` subscope supported only for `file` scope")
@@ -1162,56 +1198,87 @@ class Rule:
 
     def _extract_subscope_rules_rec(self, statement):
         if isinstance(statement, ceng.Statement):
-            # for each child that is a subscope,
+            # for each child that is a subscope or a sequence,
             for child in statement.get_children():
-                if not isinstance(child, ceng.Subscope):
-                    continue
+                if isinstance(child, ceng.Subscope):
+                    subscope = child
 
-                subscope = child
+                    # create a new rule from it.
+                    # the name is a randomly generated, hopefully unique value.
+                    # ideally, this won't every be rendered to a user.
+                    name = self.name + "/" + uuid.uuid4().hex
+                    if subscope.scope in STATIC_SCOPES:
+                        scopes = Scopes(static=subscope.scope)
+                    elif subscope.scope in DYNAMIC_SCOPES:
+                        scopes = Scopes(dynamic=subscope.scope)
+                    else:
+                        raise InvalidRule(f"scope {subscope.scope} is not a valid subscope")
+                    new_rule = Rule(
+                        name,
+                        scopes,
+                        subscope.child,
+                        {
+                            "name": name,
+                            "scopes": asdict(scopes),
+                            # these derived rules are never meant to be inspected separately,
+                            # they are dependencies for the parent rule,
+                            # so mark it as such.
+                            "lib": True,
+                            # metadata that indicates this is derived from a subscope statement
+                            "capa/subscope-rule": True,
+                            # metadata that links the child rule the parent rule
+                            "capa/parent": self.name,
+                        },
+                    )
 
-                # create a new rule from it.
-                # the name is a randomly generated, hopefully unique value.
-                # ideally, this won't every be rendered to a user.
-                name = self.name + "/" + uuid.uuid4().hex
-                if subscope.scope in STATIC_SCOPES:
-                    scopes = Scopes(static=subscope.scope)
-                elif subscope.scope in DYNAMIC_SCOPES:
-                    scopes = Scopes(dynamic=subscope.scope)
-                else:
-                    raise InvalidRule(f"scope {subscope.scope} is not a valid subscope")
-                new_rule = Rule(
-                    name,
-                    scopes,
-                    subscope.child,
-                    {
-                        "name": name,
-                        "scopes": asdict(scopes),
-                        # these derived rules are never meant to be inspected separately,
-                        # they are dependencies for the parent rule,
-                        # so mark it as such.
-                        "lib": True,
-                        # metadata that indicates this is derived from a subscope statement
-                        "capa/subscope-rule": True,
-                        # metadata that links the child rule the parent rule
-                        "capa/parent": self.name,
-                    },
-                )
+                    # update the existing statement to `match` the new rule
+                    new_node = capa.features.common.MatchedRule(name)
+                    statement.replace_child(subscope, new_node)
 
-                # update the existing statement to `match` the new rule
-                new_node = capa.features.common.MatchedRule(name)
-                statement.replace_child(subscope, new_node)
+                    # and yield the new rule to our caller
+                    yield new_rule
 
-                # and yield the new rule to our caller
-                yield new_rule
+                elif isinstance(child, ceng.Sequence):
+                    sequence = child
+
+                    # create a dedicated thread-scoped rule for the ordered call chain.
+                    # it is matched by capa.capabilities.dynamic.SequenceMatcher,
+                    # not by the regular feature-set matcher.
+                    name = self.name + "/" + uuid.uuid4().hex
+                    scopes = Scopes(dynamic=Scope.THREAD)
+                    new_rule = Rule(
+                        name,
+                        scopes,
+                        sequence,
+                        {
+                            "name": name,
+                            "scopes": asdict(scopes),
+                            "lib": True,
+                            # this derived rule is produced from a `sequence` statement;
+                            # it never runs through the regular scope matcher
+                            "capa/sequence-rule": True,
+                            "capa/parent": self.name,
+                        },
+                    )
+
+                    # update the existing statement to `match` the new rule
+                    new_node = capa.features.common.MatchedRule(name)
+                    statement.replace_child(sequence, new_node)
+
+                    # and yield the new rule to our caller
+                    yield new_rule
 
             # now recurse to other nodes in the logic tree.
-            # note: we cannot recurse into the subscope sub-tree,
-            #  because its been replaced by a `match` statement.
+            # note: we cannot recurse into the subscope/sequence sub-trees,
+            #  because they've been replaced by `match` statements.
             for child in statement.get_children():
                 yield from self._extract_subscope_rules_rec(child)
 
     def is_subscope_rule(self):
         return bool(self.meta.get("capa/subscope-rule", False))
+
+    def is_sequence_rule(self):
+        return bool(self.meta.get("capa/sequence-rule", False))
 
     def extract_subscope_rules(self):
         """
@@ -1294,8 +1361,15 @@ class Rule:
         if len(statements) != 1:
             raise InvalidRule("rule must begin with a single top level statement")
 
-        if isinstance(statements[0], ceng.Subscope):
+        # build the top-level statement first so we can validate its concrete type;
+        # `statements[0]` itself is still a raw YAML mapping at this point.
+        top_level_statement = build_statements(statements[0], scopes)
+
+        if isinstance(top_level_statement, ceng.Subscope):
             raise InvalidRule("top level statement may not be a subscope")
+
+        if isinstance(top_level_statement, ceng.Sequence):
+            raise InvalidRule("top level statement may not be a sequence (wrap it in an `and` statement)")
 
         meta = d["rule"]["meta"]
         if not isinstance(meta.get("att&ck", []), list):
@@ -1303,7 +1377,7 @@ class Rule:
         if not isinstance(meta.get("mbc", []), list):
             raise InvalidRule("MBC mapping must be a list")
 
-        return cls(name, scopes, build_statements(statements[0], scopes), meta, definition)  # type: ignore[arg-type]  # build_statements infers wide union but top-level always returns Statement
+        return cls(name, scopes, top_level_statement, meta, definition)
 
     @staticmethod
     @lru_cache
@@ -1544,6 +1618,45 @@ def ensure_rule_dependencies_are_met(rules: list[Rule]) -> None:
                 raise InvalidRule(f'rule "{rule.name}" depends on missing rule "{dep}"')
 
 
+def ensure_sequence_rules_are_valid(rules: list[Rule]) -> None:
+    """
+    validate the derived rules produced from `sequence` statements.
+
+    each such rule must:
+      - have the thread dynamic scope and a `sequence` statement, and
+      - reference (via `match`) only call-scoped rules or namespaces
+        that resolve to call-scoped rules, since every segment is
+        evaluated within a single call.
+
+    raises:
+      InvalidRule: if a sequence rule or one of its dependencies is invalid.
+    """
+    rules = list(rules)
+    namespaces = index_rules_by_namespace(rules)
+    rules_by_name = {rule.name: rule for rule in rules}
+
+    for rule in rules:
+        if not rule.is_sequence_rule():
+            continue
+
+        if rule.scopes.dynamic != Scope.THREAD or rule.scopes.static is not None:
+            raise InvalidRule(f'sequence rule "{rule.name}" must have the thread dynamic scope')
+
+        if not isinstance(rule.statement, ceng.Sequence):
+            raise InvalidRule(f'sequence rule "{rule.name}" must contain a sequence statement')
+
+        for dep in rule.get_dependencies(namespaces):
+            dep_rule = rules_by_name.get(dep)
+            if dep_rule is None:
+                # handled by ensure_rule_dependencies_are_met
+                continue
+
+            if Scope.CALL not in dep_rule.scopes:
+                raise InvalidRule(
+                    f'sequence rule "{rule.name}" may only match call-scoped rules; "{dep}" has scope {dep_rule.scopes}'
+                )
+
+
 def index_rules_by_namespace(rules: list[Rule]) -> dict[str, list[Rule]]:
     """
     compute the rules that fit into each namespace found within the given rules.
@@ -1638,6 +1751,7 @@ class RuleSet:
         rules = self._extract_subscope_rules(rules)
 
         ensure_rule_dependencies_are_met(rules)
+        ensure_sequence_rules_are_valid(rules)
 
         if len(rules) == 0:
             raise InvalidRuleSet("no rules selected")
@@ -1657,6 +1771,9 @@ class RuleSet:
 
         self.rules = {rule.name: rule for rule in rules}
         self.rules_by_namespace = index_rules_by_namespace(rules)
+        # sequence-derived rules are matched by the dedicated SequenceMatcher
+        # (see capa.capabilities.dynamic), not by the regular feature-set matcher.
+        self.sequence_rules = [rule for rule in rules if rule.is_sequence_rule()]
         self.rules_by_scope = {scope: self._get_rules_for_scope(rules, scope) for scope in scopes}
 
         # these structures are unstable and may change before the next major release.
@@ -2031,6 +2148,24 @@ class RuleSet:
                     return None
                 return min_score, features
 
+            elif isinstance(node, ceng.Sequence):
+                # sequence-derived rules are matched by the dedicated SequenceMatcher
+                # and excluded from the scope lists, but index defensively:
+                # an AND block containing a sequence may still be indexed through its
+                # other children, so treat the sequence like an AND of its segments.
+                scores: list[tuple[int, set[Feature]]] = []
+                for child in node.segments:
+                    score = rec(rule_name, child)
+                    if not score:
+                        continue
+                    scores.append(score)
+
+                if not scores:
+                    return None
+
+                scores.sort(key=lambda item: (item[0], -len(item[1])), reverse=True)
+                return scores[0]
+
             else:
                 # programming error
                 assert_never(node)
@@ -2179,8 +2314,17 @@ class RuleSet:
             if rule.is_subscope_rule():
                 continue
 
+            # sequence-derived rules are matched by the dedicated SequenceMatcher,
+            # not the regular feature-set matcher, so they never enter scope lists.
+            if rule.is_sequence_rule():
+                continue
+
             scope_rules.update(get_rules_and_dependencies(rules, rule.name))
-        return get_rules_with_scope(topologically_order_rules(list(scope_rules)), scope)
+        return [
+            rule
+            for rule in get_rules_with_scope(topologically_order_rules(list(scope_rules)), scope)
+            if not rule.is_sequence_rule()
+        ]
 
     @staticmethod
     def _extract_subscope_rules(rules) -> list[Rule]:
