@@ -1,0 +1,425 @@
+# Fixtures for three-valued matching over suspicious (uncertain) feature occurrences.
+#
+# `features` holds only confirmed facts, exactly like the other static fixtures.
+# `suspicious features` holds occurrences whose presence is uncertain: a
+# completion independently keeps or drops each of them. Expectations use:
+#   expect.matches            -> definite match (true for every completion)
+#   expect.definite no match  -> definite no match (false for every completion)
+#   expect.undecided          -> true for some completions, false for others
+# locations in the last two sections are quoted "<scope>: <address>" pairs.
+
+- name: uncertain-and-one-branch-suspicious
+  description: and is undecided when one child is confirmed and the other is suspicious
+  rules:
+    - name: and-suspicious
+      scopes:
+        static: function
+      features:
+        - and:
+            - mnemonic: mov
+            - number: 0x10
+  features: |
+    func: 0x402000
+     bb: 0x402000: basic block
+      insn: 0x402000: mnemonic(mov)
+  suspicious features:
+    - "func: 0x402000: number(0x10)"
+  expect:
+    matches: {}
+    definite no match: {}
+    undecided:
+      and-suspicious:
+        - "function: 0x402000"
+
+- name: uncertain-and-both-branches-suspicious
+  description: and of two suspicious features is undecided; it matches only when both are kept
+  rules:
+    - name: and-both-suspicious
+      scopes:
+        static: function
+      features:
+        - and:
+            - number: 1
+            - number: 2
+  features: |
+    func: 0x402000
+     bb: 0x402000: basic block
+      insn: 0x402000: mnemonic(mov)
+  suspicious features:
+    - "func: 0x402000: number(1)"
+    - "func: 0x402000: number(2)"
+  expect:
+    matches: {}
+    undecided:
+      and-both-suspicious:
+        - "function: 0x402000"
+
+- name: uncertain-or-one-suspicious-branch
+  description: or with a suspicious branch is undecided when no branch is confirmed
+  rules:
+    - name: or-suspicious
+      scopes:
+        static: function
+      features:
+        - or:
+            - api: CreateFileW
+            - number: 0x10
+  features: |
+    func: 0x402000
+     bb: 0x402000: basic block
+      insn: 0x402000: mnemonic(mov)
+  suspicious features:
+    - "func: 0x402000: number(0x10)"
+  expect:
+    matches: {}
+    undecided:
+      or-suspicious:
+        - "function: 0x402000"
+
+- name: uncertain-or-confirmed-branch-definite-match
+  description: or is a definite match when one branch is confirmed regardless of the suspicious one
+  rules:
+    - name: or-confirmed
+      scopes:
+        static: function
+      features:
+        - or:
+            - api: CreateFileW
+            - number: 0x10
+  features: |
+    func: 0x402000
+     bb: 0x402000: basic block
+      insn: 0x402000: api(CreateFileW)
+  suspicious features:
+    - "func: 0x402000: number(0x10)"
+  expect:
+    matches:
+      or-confirmed:
+        - 0x402000
+
+- name: uncertain-not-suspicious-feature
+  description: not is undecided when the negated feature is suspicious
+  rules:
+    - name: not-suspicious
+      scopes:
+        static: function
+      features:
+        - and:
+            - mnemonic: mov
+            - not:
+                - number: 0x20
+  features: |
+    func: 0x402000
+     bb: 0x402000: basic block
+      insn: 0x402000: mnemonic(mov)
+  suspicious features:
+    - "func: 0x402000: number(0x20)"
+  expect:
+    matches: {}
+    undecided:
+      not-suspicious:
+        - "function: 0x402000"
+
+- name: uncertain-a-or-not-a
+  description: A or not A is a definite match even when A is only suspicious (the same variable feeds both sides)
+  rules:
+    - name: tautology-suspicious
+      scopes:
+        static: function
+      features:
+        - or:
+            - number: 0x20
+            - not:
+                - number: 0x20
+  features: |
+    func: 0x402000
+     bb: 0x402000: basic block
+      insn: 0x402000: mnemonic(mov)
+  suspicious features:
+    - "func: 0x402000: number(0x20)"
+  expect:
+    matches:
+      tautology-suspicious:
+        - 0x402000
+
+- name: uncertain-a-and-not-a
+  description: A and not A is a definite no match even when A is only suspicious (the same variable feeds both sides)
+  rules:
+    - name: contradiction-suspicious
+      scopes:
+        static: function
+      features:
+        - and:
+            - number: 0x20
+            - not:
+                - number: 0x20
+  features: |
+    func: 0x402000
+     bb: 0x402000: basic block
+      insn: 0x402000: mnemonic(mov)
+  suspicious features:
+    - "func: 0x402000: number(0x20)"
+  expect:
+    matches: {}
+    definite no match:
+      contradiction-suspicious:
+        - "function: 0x402000"
+
+- name: uncertain-some-with-suspicious-children
+  description: some(2) is undecided when exactly one of two required children is suspicious
+  rules:
+    - name: some-suspicious
+      scopes:
+        static: function
+      features:
+        - 2 or more:
+            - number: 1
+            - number: 2
+            - number: 3
+  features: |
+    func: 0x402000
+     bb: 0x402000: basic block
+      insn: 0x402000: number(1)
+  suspicious features:
+    - "func: 0x402000: number(2)"
+    - "func: 0x402000: number(3)"
+  expect:
+    matches: {}
+    undecided:
+      some-suspicious:
+        - "function: 0x402000"
+
+- name: uncertain-some-definite-match
+  description: some(2) is a definite match when enough children are confirmed
+  rules:
+    - name: some-confirmed
+      scopes:
+        static: function
+      features:
+        - 2 or more:
+            - number: 1
+            - number: 2
+            - number: 3
+  features: |
+    func: 0x402000
+     bb: 0x402000: basic block
+      insn: 0x402000: number(1)
+      insn: 0x402002: number(2)
+  suspicious features:
+    - "func: 0x402000: number(3)"
+  expect:
+    matches:
+      some-confirmed:
+        - 0x402000
+
+- name: uncertain-count-exact
+  description: count range is undecided when the remaining occurrences could complete it
+  rules:
+    - name: count-suspicious
+      scopes:
+        static: function
+      features:
+        - count(number(100)): 2
+  features: |
+    func: 0x401000
+     bb: 0x401000: basic block
+      insn: 0x401000: number(100)
+  suspicious features:
+    - "insn: 0x401002: number(100)"
+  expect:
+    matches: {}
+    undecided:
+      count-suspicious:
+        - "function: 0x401000"
+
+- name: uncertain-count-too-many-suspicious
+  description: count can never be satisfied when not enough distinct suspicious occurrences exist
+  rules:
+    - name: count-impossible
+      scopes:
+        static: function
+      features:
+        - count(number(100)): 3
+  features: |
+    func: 0x401000
+     bb: 0x401000: basic block
+      insn: 0x401000: number(100)
+  suspicious features:
+    # listed twice on purpose: duplicate occurrences must not inflate the count.
+    - "insn: 0x401002: number(100)"
+    - "insn: 0x401002: number(100)"
+  expect:
+    matches: {}
+    definite no match:
+      count-impossible:
+        - "function: 0x401000"
+
+- name: uncertain-count-inside-not
+  description: not(count) flips with the suspicious count, so it stays undecided
+  rules:
+    - name: count-not-suspicious
+      scopes:
+        static: function
+      features:
+        - and:
+            - mnemonic: mov
+            - not:
+                - count(number(100)): 2
+  features: |
+    func: 0x401000
+     bb: 0x401000: basic block
+      insn: 0x401000: mnemonic(mov)
+      insn: 0x401000: number(100)
+  suspicious features:
+    - "insn: 0x401002: number(100)"
+  expect:
+    matches: {}
+    undecided:
+      count-not-suspicious:
+        - "function: 0x401000"
+
+- name: uncertain-shared-substring-and-regex
+  description: one suspicious string drives both a substring and a regex condition via one variable
+  rules:
+    - name: shared-string-suspicious
+      scopes:
+        static: function
+      features:
+        - and:
+            - substring: abc
+            - string: /abc/
+            - mnemonic: mov
+  features: |
+    func: 0x500000
+     bb: 0x500000: basic block
+      insn: 0x500000: mnemonic(mov)
+  suspicious features:
+    - "func: 0x500000: string(zabcz)"
+  expect:
+    matches: {}
+    undecided:
+      shared-string-suspicious:
+        - "function: 0x500000"
+
+- name: uncertain-match-dependency
+  description: a match dependency shares the completion of the rule it references
+  rules:
+    - name: uncertain base rule
+      scopes:
+        static: function
+      features:
+        - number: 100
+    - name: uncertain dependent rule
+      scopes:
+        static: function
+      features:
+        - match: uncertain base rule
+  features: |
+    func: 0x401000
+     bb: 0x401000: basic block
+      insn: 0x401000: mnemonic(mov)
+  suspicious features:
+    - "insn: 0x401000: number(100)"
+  expect:
+    matches: {}
+    undecided:
+      uncertain base rule:
+        - "function: 0x401000"
+      uncertain dependent rule:
+        - "function: 0x401000"
+
+- name: uncertain-match-dependency-correlated
+  description: dependent (match R) and not (match R) cannot both hold in one completion
+  rules:
+    - name: correlated base rule
+      scopes:
+        static: function
+      features:
+        - number: 100
+    - name: correlated dependent rule
+      scopes:
+        static: function
+      features:
+        - and:
+            - mnemonic: mov
+            - or:
+                - match: correlated base rule
+                - not:
+                    - match: correlated base rule
+  features: |
+    func: 0x401000
+     bb: 0x401000: basic block
+      insn: 0x401000: mnemonic(mov)
+  suspicious features:
+    - "insn: 0x401000: number(100)"
+  expect:
+    matches:
+      correlated dependent rule:
+        - 0x401000
+
+- name: uncertain-namespace-dependency
+  description: a namespace match is undecided when its only member rule is undecided
+  rules:
+    - name: Suspicious Namespace Rule
+      namespace: file/create/foo
+      scopes:
+        static: function
+      features:
+        - api: CreateFile
+    - name: suspicious namespace dependent
+      scopes:
+        static: function
+      features:
+        - match: file/create
+  features: |
+    func: 0x401000
+     bb: 0x401000: basic block
+      insn: 0x401000: mnemonic(mov)
+  suspicious features:
+    - "insn: 0x401000: api(CreateFile)"
+  expect:
+    matches: {}
+    undecided:
+      suspicious namespace dependent:
+        - "function: 0x401000"
+
+- name: uncertain-instruction-scope
+  description: suspicious occurrence at instruction scope is evaluated at that scope only
+  rules:
+    - name: insn-scope-suspicious
+      scopes:
+        static: instruction
+      features:
+        - number: 0x10
+  features: |
+    func: 0x401000
+     bb: 0x401000: basic block
+      insn: 0x401000: mnemonic(mov)
+  suspicious features:
+    - "insn: 0x401000: number(0x10)"
+  expect:
+    matches: {}
+    undecided:
+      insn-scope-suspicious:
+        - "instruction: 0x401000"
+
+- name: uncertain-basic-block-scope
+  description: suspicious occurrences aggregate within the basic block scope
+  rules:
+    - name: bb-scope-suspicious
+      scopes:
+        static: basic block
+      features:
+        - count(number(100)): 2
+  features: |
+    func: 0x401000
+     bb: 0x401000: basic block
+      insn: 0x401000: mnemonic(mov)
+      insn: 0x401000: number(100)
+  suspicious features:
+    - "insn: 0x401002: number(100)"
+  expect:
+    matches: {}
+    undecided:
+      bb-scope-suspicious:
+        - "basic block: 0x401000"

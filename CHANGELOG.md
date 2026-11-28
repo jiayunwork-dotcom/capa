@@ -4,6 +4,7 @@
 
 ### New Features
 - Aho-Corasick automaton generation and scan of regex literals to speed up rule matching #3073 corkami@google.com
+- three-valued matching over suspicious (uncertain) feature occurrences: rules now report definite match, definite no match, or undecided across all completions of the suspicious evidence, with exact inference up to 12 occurrences and a solving budget beyond that; suspicious evidence round-trips through freeze files and the JSON result document
 
 ### Breaking Changes
 

@@ -1876,6 +1876,9 @@ class RuleSet:
         bytes_prefix_index: dict[int, list[tuple[str, bytes]]]
         # Optional Aho-Corasick automaton mapping string literals (lowercased) -> list of (rule_name, feature)
         string_literal_index: Optional[ahocorasick.Automaton] = None
+        # rules whose tree contains a NOT (or a count(...): 0): their truth cannot be
+        # decided from positive features alone, so they are always candidate rules.
+        rules_with_negation: frozenset[str] = frozenset()
 
     # this routine is unstable and may change before the next major release.
     @staticmethod
@@ -2009,15 +2012,23 @@ class RuleSet:
                 # and we need to handle that correctly.
                 min_score = 10000000  # assume this is larger than any score
                 features = set()
+                indexed_any = False
 
                 for child in node.children:
                     item = rec(rule_name, child)
-                    assert item is not None, "can't index OR branch"
+                    if item is None:
+                        # an optional/NOT-only branch contributes no positive index feature.
+                        # the rule stays a candidate through its other branches; if every
+                        # branch is unindexable, the caller below handles the empty set.
+                        continue
 
                     _score, _features = item
                     min_score = min(min_score, _score)
                     features.update(_features)
+                    indexed_any = True
 
+                if not indexed_any:
+                    return None
                 return min_score, features
 
             else:
@@ -2127,11 +2138,26 @@ class RuleSet:
             len(string_rules),
             bytes_rules_count,
         )
+
+        def tree_has_negation(node: Union[Feature, Statement]) -> bool:
+            """true if the rule tree can match on the *absence* of a feature."""
+            if isinstance(node, ceng.Not):
+                return True
+            if isinstance(node, ceng.Range) and node.min == 0:
+                # count(...): 0 (or ranges including zero) depends on absence.
+                return True
+            if isinstance(node, ceng.Statement):
+                return any(tree_has_negation(child) for child in node.get_children())
+            return False
+
+        rules_with_negation = frozenset(rule.meta["name"] for rule in rules if tree_has_negation(rule.statement))
+
         return RuleSet._RuleFeatureIndex(
             rules_by_feature,
             string_rules,
             dict(bytes_prefix_index),
             string_literal_automaton,
+            rules_with_negation,
         )
 
     @staticmethod
@@ -2273,6 +2299,10 @@ class RuleSet:
         candidate_rule_names: set[str] = set()
         for feature in features:
             candidate_rule_names.update(feature_index.rules_by_feature.get(feature, ()))
+
+        # rules containing NOT / count(...): 0 may match purely because a feature
+        # is absent, so positive-feature indexing alone cannot exclude them.
+        candidate_rule_names.update(feature_index.rules_with_negation)
 
         # Some rules rely totally on regex features, like the HTTP User-Agent rules.
         # In these cases, when we encounter any string feature, we have to scan those
@@ -2472,6 +2502,178 @@ class RuleSet:
             assert set(matches.keys()) == set(paranoid_matches.keys())
 
         return features, matches
+
+    def match_uncertain(
+        self,
+        scope: Scope,
+        features: FeatureSet,
+        addr: Address,
+        evidence: "capa.uncertainty.SuspiciousEvidence",
+        max_support: Optional[int] = None,
+    ) -> "capa.uncertainty.UncertainOutcome":
+        """
+        three-valued counterpart of :meth:`match`.
+
+        the candidate index is fed both the confirmed features and the
+        suspicious occurrences, so a rule whose only positive evidence is
+        suspicious is never filtered out. rules are still evaluated in
+        topological order, and each ``match`` dependency resolves to the exact
+        boolean expression computed for the referenced rule or namespace -
+        dependents can therefore never combine per-completion results into a
+        match that no single completion produces.
+
+        when an expression grows beyond ``max_support`` variables (default
+        :data:`capa.uncertainty.DEFAULT_MAX_SUPPORT`), the offending rule and its
+        dependents become undecided with a reason; the suspicious facts
+        themselves are retained and all definite conclusions stay exact.
+        """
+        import capa.uncertainty
+
+        if max_support is None:
+            max_support = capa.uncertainty.DEFAULT_MAX_SUPPORT
+
+        feature_index: RuleSet._RuleFeatureIndex = self._feature_indexes_by_scopes[scope]
+        rule_index_by_rule_name = self._rule_index_by_scope[scope]
+        scoped_evidence = capa.uncertainty.SuspiciousEvidence(evidence.for_scope(scope))
+
+        # ---------------------------------------------------------------- candidates
+
+        candidate_rule_names: set[str] = set()
+        for feature in features:
+            candidate_rule_names.update(feature_index.rules_by_feature.get(feature, ()))
+
+        # negation-dependent rules may match through feature absence alone.
+        candidate_rule_names.update(feature_index.rules_with_negation)
+
+        # the whole point of the uncertain path: suspicious-only positive features
+        # must still bring their rules into the candidate set.
+        suspicious_string_features: FeatureSet = {}
+        for occurrence in scoped_evidence.occurrences:
+            feature = occurrence.feature
+            candidate_rule_names.update(feature_index.rules_by_feature.get(feature, ()))
+            if isinstance(feature, capa.features.common.String):
+                suspicious_string_features.setdefault(feature, set()).add(occurrence.address)
+
+        # scanning features (regex/substring) used as index features: scan the
+        # suspicious strings exactly like the confirmed string features.
+        string_index = feature_index.string_literal_index
+        string_rules = feature_index.string_rules
+        if (string_index or string_rules) and suspicious_string_features:
+            if string_index is not None:
+                for string_feature in suspicious_string_features:
+                    orig_haystack = str(string_feature.value)
+                    haystack = orig_haystack.lower()
+                    for _end_index, rule_entries in string_index.iter(haystack):
+                        for rule_name, wanted_feature in rule_entries:
+                            if rule_name in candidate_rule_names:
+                                continue
+                            if isinstance(wanted_feature, capa.features.common.Substring):
+                                if str(wanted_feature.value) in orig_haystack:
+                                    candidate_rule_names.add(rule_name)
+                            elif isinstance(wanted_feature, capa.features.common.Regex):
+                                if wanted_feature.re.search(orig_haystack):
+                                    candidate_rule_names.add(rule_name)
+
+            if string_rules:
+                for rule_name, wanted_strings in string_rules.items():
+                    if rule_name in candidate_rule_names:
+                        continue
+                    for wanted_string in wanted_strings:
+                        if wanted_string.evaluate(suspicious_string_features):
+                            candidate_rule_names.add(rule_name)
+                            break
+
+        # bytes prefix index over suspicious bytes features.
+        bytes_prefix_index = feature_index.bytes_prefix_index
+        if bytes_prefix_index:
+            suspicious_bytes = [
+                occurrence.feature
+                for occurrence in scoped_evidence.occurrences
+                if isinstance(occurrence.feature, capa.features.common.Bytes)
+            ]
+            if suspicious_bytes:
+                if -1 in bytes_prefix_index:
+                    for rule_name, pattern in bytes_prefix_index[-1]:
+                        for feature in suspicious_bytes:
+                            if feature.value.startswith(pattern):
+                                candidate_rule_names.add(rule_name)
+                                break
+                for feature in suspicious_bytes:
+                    if len(feature.value) >= _BYTES_PREFIX_SIZE:
+                        prefix = struct.unpack_from(">I", feature.value)[0]
+                        for rule_name, pattern in bytes_prefix_index.get(prefix, ()):
+                            if feature.value.startswith(pattern):
+                                candidate_rule_names.add(rule_name)
+
+        # no rule can depend on any of these facts; the empty verdict set means no candidates.
+        if not candidate_rule_names:
+            return capa.uncertainty.UncertainOutcome(
+                verdicts={},
+                rule_exprs={},
+                external_reasons={},
+                evidence=scoped_evidence,
+            )
+
+        candidate_rules = [self.rules[name] for name in candidate_rule_names if name in self.rules]
+        RuleSet._sort_rules_by_index(rule_index_by_rule_name, candidate_rules)
+        candidate_rules.reverse()
+
+        # ---------------------------------------------------------------- symbolic matching
+
+        # one evaluator shared by all rules so identical sub-expressions are solved once.
+        evaluator = capa.uncertainty.SymbolicEvaluator(
+            features,
+            scoped_evidence,
+            max_support,
+            rule_exprs={},
+            external_reasons={},
+            namespaces=self.rules_by_namespace,
+            rule_names=frozenset(self.rules),
+        )
+
+        verdicts: dict[str, capa.uncertainty.RuleVerdict] = {}
+        queued_rule_names: set[str] = set(candidate_rule_names)
+
+        while candidate_rules:
+            rule = candidate_rules.pop()
+            try:
+                expr = evaluator.evaluate(rule.statement)
+                verdict = capa.uncertainty.verdict_from_expr(expr, evaluator.external_reasons, scoped_evidence)
+            except capa.uncertainty.BudgetExceeded as exc:
+                expr = evaluator._external_variable(str(exc))
+                verdict = capa.uncertainty.RuleVerdict(
+                    verdict=capa.uncertainty.Verdict.UNDECIDED,
+                    reason=str(exc),
+                )
+
+            evaluator.rule_exprs[rule.name] = expr
+            verdicts[rule.name] = verdict
+
+            # regardless of the verdict, dependents indexed by this rule/namespace have to be
+            # considered: a definite-match, undecided, or even definite-no-match dependency may
+            # appear inside OR/NOT, so the dependent rule must be evaluated, never skipped.
+            new_features = [capa.features.common.MatchedRule(rule.name)]
+            for namespace in ceng.get_rule_namespaces(rule):
+                new_features.append(capa.features.common.MatchedRule(namespace))
+
+            new_candidates: set[str] = set()
+            for new_feature in new_features:
+                for candidate_name in feature_index.rules_by_feature.get(new_feature, ()):
+                    if candidate_name not in queued_rule_names and candidate_name in self.rules:
+                        new_candidates.add(candidate_name)
+
+            if new_candidates:
+                queued_rule_names.update(new_candidates)
+                candidate_rules.extend(self.rules[rule_name] for rule_name in new_candidates)
+                RuleSet._sort_rules_by_index(rule_index_by_rule_name, candidate_rules)
+                candidate_rules.reverse()
+
+        return capa.uncertainty.UncertainOutcome(
+            verdicts=verdicts,
+            rule_exprs=dict(evaluator.rule_exprs),
+            external_reasons=dict(evaluator.external_reasons),
+            evidence=scoped_evidence,
+        )
 
 
 def is_nursery_rule_path(path: Path) -> bool:

@@ -17,5 +17,19 @@ from capa.rules import RuleSet
 from capa.engine import MatchResults
 
 
-def render(meta, rules: RuleSet, capabilities: MatchResults) -> str:
-    return rd.ResultDocument.from_capa(meta, rules, capabilities).model_dump_json(exclude_none=True)
+def render(
+    meta,
+    rules: RuleSet,
+    capabilities: MatchResults,
+    uncertain_verdicts=None,
+    suspicious_evidence=None,
+    max_support=None,
+) -> str:
+    return rd.ResultDocument.from_capa(
+        meta,
+        rules,
+        capabilities,
+        uncertain_verdicts=uncertain_verdicts,
+        suspicious_evidence=suspicious_evidence,
+        max_support=max_support,
+    ).model_dump_json(exclude_none=True)

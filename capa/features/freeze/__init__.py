@@ -20,7 +20,7 @@ import json
 import zlib
 import logging
 from enum import Enum
-from typing import Union, Literal, TypeAlias
+from typing import Union, Literal, Optional, TypeAlias
 
 from pydantic import Field, BaseModel, ConfigDict
 
@@ -327,6 +327,25 @@ class DynamicFeatures(BaseModel):
 Features: TypeAlias = Union[StaticFeatures, DynamicFeatures]
 
 
+class SuspiciousFeature(HashableModel):
+    """
+    one suspicious (not confirmed) feature observation.
+
+    unlike a regular feature, its presence is uncertain: matching must treat it
+    as a completion-dependent variable rather than a fact.
+    """
+
+    scope: str
+    address: Address
+    feature: Feature
+
+
+class SuspiciousFeatures(BaseModel):
+    """the collection of suspicious features embedded in a freeze file."""
+
+    features: tuple[SuspiciousFeature, ...]
+
+
 class Extractor(BaseModel):
     name: str
     version: str = capa.version.__version__
@@ -340,10 +359,52 @@ class Freeze(BaseModel):
     flavor: Literal["static", "dynamic"]
     extractor: Extractor
     features: Features
+    # absent (or excluded from JSON) for files without suspicious evidence,
+    # so existing freeze files keep their exact serialized form.
+    suspicious_features: Optional[SuspiciousFeatures] = None
     model_config = ConfigDict(populate_by_name=True)
 
 
-def dumps_static(extractor: StaticFeatureExtractor, reproducible: bool = False) -> str:
+def _suspicious_from_capa(evidence) -> Optional[SuspiciousFeatures]:
+    """serialize a capa.uncertainty.SuspiciousEvidence into the freeze model (or None)."""
+    if evidence is None or not evidence:
+        return None
+
+    return SuspiciousFeatures(
+        features=tuple(
+            SuspiciousFeature(
+                scope=occurrence.scope,
+                address=Address.from_capa(occurrence.address),
+                feature=feature_from_capa(occurrence.feature),
+            )
+            for occurrence in evidence.occurrences
+        )
+    )
+
+
+def _suspicious_to_capa(model: Optional[SuspiciousFeatures]):
+    """deserialize the freeze model back into a capa.uncertainty.SuspiciousEvidence (or None)."""
+    if model is None or not model.features:
+        return None
+
+    import capa.uncertainty
+
+    return capa.uncertainty.SuspiciousEvidence(
+        capa.uncertainty.SuspiciousOccurrence(
+            id=i,
+            scope=entry.scope,
+            feature=entry.feature.to_capa(),
+            address=entry.address.to_capa(),
+        )
+        for i, entry in enumerate(model.features)
+    )
+
+
+def dumps_static(
+    extractor: StaticFeatureExtractor,
+    reproducible: bool = False,
+    suspicious_evidence=None,
+) -> str:
     """
     serialize the given extractor to a string
 
@@ -351,6 +412,10 @@ def dumps_static(extractor: StaticFeatureExtractor, reproducible: bool = False) 
     embedded capa version) is zeroed out so that output is identical across
     capa versions for a given extractor. This is used by the feature snapshot
     tests to keep fixtures stable across version bumps.
+
+    When `suspicious_evidence` (a `capa.uncertainty.SuspiciousEvidence`) is
+    provided, its occurrences are embedded alongside the confirmed features so
+    that three-valued matching can be reproduced after reloading.
     """
     global_features: list[GlobalFeature] = []
     for feature, _ in extractor.extract_global_features():
@@ -451,6 +516,7 @@ def dumps_static(extractor: StaticFeatureExtractor, reproducible: bool = False) 
         flavor="static",
         extractor=Extractor(name=extractor.__class__.__name__, version=extractor_version),
         features=features,
+        suspicious_features=_suspicious_from_capa(suspicious_evidence),
     )
     # type checkers are unable to recognise `base_address` as an argument due to alias
 
@@ -578,6 +644,19 @@ def dumps_dynamic(extractor: DynamicFeatureExtractor, reproducible: bool = False
 
 def loads_static(s: str) -> StaticFeatureExtractor:
     """deserialize a set of features (as a NullStaticFeatureExtractor) from a string."""
+    extractor, _ = loads_static_with_suspicious(s)
+    return extractor
+
+
+def loads_static_with_suspicious(s: str) -> tuple[StaticFeatureExtractor, object]:
+    """
+    deserialize a static freeze string.
+
+    returns:
+      (extractor, suspicious_evidence): the confirmed-feature extractor and the
+      embedded :class:`capa.uncertainty.SuspiciousEvidence`, or ``None`` when the
+      file contains no suspicious occurrences.
+    """
     freeze = Freeze.model_validate_json(s)
     if freeze.version != CURRENT_VERSION:
         raise ValueError(f"unsupported freeze format version: {freeze.version}")
@@ -585,7 +664,7 @@ def loads_static(s: str) -> StaticFeatureExtractor:
     assert freeze.flavor == "static"
     assert isinstance(freeze.features, StaticFeatures)
 
-    return null.NullStaticFeatureExtractor(
+    extractor = null.NullStaticFeatureExtractor(
         base_address=freeze.base_address.to_capa(),
         sample_hashes=freeze.sample_hashes,
         global_features=[f.feature.to_capa() for f in freeze.features.global_],
@@ -609,6 +688,7 @@ def loads_static(s: str) -> StaticFeatureExtractor:
             for f in freeze.features.functions
         },
     )
+    return extractor, _suspicious_to_capa(freeze.suspicious_features)
 
 
 def loads_dynamic(s: str) -> DynamicFeatureExtractor:
@@ -651,11 +731,13 @@ def loads_dynamic(s: str) -> DynamicFeatureExtractor:
 MAGIC = "capa0000".encode("ascii")
 
 
-def dumps(extractor: FeatureExtractor, reproducible: bool = False) -> str:
+def dumps(extractor: FeatureExtractor, reproducible: bool = False, suspicious_evidence=None) -> str:
     """serialize the given extractor to a string."""
     if isinstance(extractor, StaticFeatureExtractor):
-        doc = dumps_static(extractor, reproducible=reproducible)
+        doc = dumps_static(extractor, reproducible=reproducible, suspicious_evidence=suspicious_evidence)
     elif isinstance(extractor, DynamicFeatureExtractor):
+        if suspicious_evidence is not None:
+            raise ValueError("suspicious evidence is only supported for static extracts")
         doc = dumps_dynamic(extractor, reproducible=reproducible)
     else:
         raise ValueError("Invalid feature extractor")
@@ -663,9 +745,11 @@ def dumps(extractor: FeatureExtractor, reproducible: bool = False) -> str:
     return doc
 
 
-def dump(extractor: FeatureExtractor, reproducible: bool = False) -> bytes:
+def dump(extractor: FeatureExtractor, reproducible: bool = False, suspicious_evidence=None) -> bytes:
     """serialize the given extractor to a byte array."""
-    return MAGIC + zlib.compress(dumps(extractor, reproducible=reproducible).encode("utf-8"))
+    return MAGIC + zlib.compress(
+        dumps(extractor, reproducible=reproducible, suspicious_evidence=suspicious_evidence).encode("utf-8")
+    )
 
 
 def is_freeze(buf: bytes) -> bool:
@@ -673,27 +757,38 @@ def is_freeze(buf: bytes) -> bool:
 
 
 def loads(s: str) -> FeatureExtractor:
+    extractor, _ = loads_with_suspicious(s)
+    return extractor
+
+
+def loads_with_suspicious(s: str) -> tuple[FeatureExtractor, object]:
+    """deserialize a freeze string, returning any embedded suspicious evidence."""
     doc = json.loads(s)
 
     if doc["version"] != CURRENT_VERSION:
         raise ValueError(f"unsupported freeze format version: {doc['version']}")
 
     if doc["flavor"] == "static":
-        return loads_static(s)
+        return loads_static_with_suspicious(s)
     elif doc["flavor"] == "dynamic":
-        return loads_dynamic(s)
+        return loads_dynamic(s), None
     else:
         raise ValueError(f"unsupported freeze format flavor: {doc['flavor']}")
 
 
 def load(buf: bytes) -> FeatureExtractor:
-    """deserialize a set of features (as a NullFeatureExtractor) from a byte array."""
+    extractor, _ = load_with_suspicious(buf)
+    return extractor
+
+
+def load_with_suspicious(buf: bytes) -> tuple[FeatureExtractor, object]:
+    """deserialize a freeze byte array, returning any embedded suspicious evidence."""
     if not is_freeze(buf):
         raise ValueError("missing magic header")
 
     s = zlib.decompress(buf[len(MAGIC) :]).decode("utf-8")
 
-    return loads(s)
+    return loads_with_suspicious(s)
 
 
 def main(argv=None):

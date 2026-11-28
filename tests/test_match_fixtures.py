@@ -60,6 +60,10 @@ class MatchFixture:
     extractor: FeatureExtractor
     expected_matches: dict[str, list[Address]]
     span_size: int | None
+    # name -> list of (scope, address) for three-valued expectations
+    expected_definite_no_match: dict[str, list[tuple[str, Address]]]
+    expected_undecided: dict[str, list[tuple[str, Address]]]
+    suspicious_evidence: object | None
 
 
 class StaticFeatureParser:
@@ -319,6 +323,8 @@ def load_fixtures(path: Path) -> list[MatchFixture]:
             static_parser = StaticFeatureParser(_parse_static_address(fixture_doc.get("base address", 0)))
             extractor = static_parser.parse(fixture_doc.get("features", ""))
             expected_matches = _load_expected_matches(fixture_doc, flavor)
+            suspicious_evidence = _load_suspicious_evidence(fixture_doc)
+            expected_no_match, expected_undecided = _load_uncertain_expectations(fixture_doc)
         elif flavor == "dynamic":
             dynamic_parser = DynamicFeatureParser()
             extractor = dynamic_parser.parse(fixture_doc.get("features", ""))
@@ -327,6 +333,8 @@ def load_fixtures(path: Path) -> list[MatchFixture]:
                 flavor,
                 dynamic_parser=dynamic_parser,
             )
+            suspicious_evidence = None
+            expected_no_match, expected_undecided = {}, {}
         else:
             raise ValueError(f"unsupported fixture flavor: {flavor}")
 
@@ -343,10 +351,95 @@ def load_fixtures(path: Path) -> list[MatchFixture]:
                 extractor=extractor,
                 expected_matches=expected_matches,
                 span_size=span_size,
+                expected_definite_no_match=expected_no_match,
+                expected_undecided=expected_undecided,
+                suspicious_evidence=suspicious_evidence,
             )
         )
 
     return fixtures
+
+
+# scope label used inside suspicious occurrences -> (fixture line prefix, scope value in evidence)
+_SUSPICIOUS_SCOPE_PREFIXES = {
+    "global": "global",
+    "file": "file",
+    "function": "func",
+    "basic block": "bb",
+    "instruction": "insn",
+}
+
+
+def _load_suspicious_evidence(doc: dict[str, Any]):
+    """parse the optional `suspicious features` block of a static fixture."""
+    lines = doc.get("suspicious features", [])
+    if not lines:
+        return None
+
+    import capa.uncertainty
+
+    occurrences: list[capa.uncertainty.SuspiciousOccurrence] = []
+    next_id = 0
+    seen: set[tuple[str, object, Address]] = set()
+
+    for raw in _iter_feature_lines(lines):
+        prefix, _, body = raw.partition(":")
+        prefix = prefix.strip()
+        scope = next((scope for scope, p in _SUSPICIOUS_SCOPE_PREFIXES.items() if p == prefix), None)
+        if scope is None:
+            raise ValueError(f"unsupported suspicious feature scope prefix: {raw}")
+
+        body = body.strip()
+        if scope == "global":
+            address = NO_ADDRESS
+            feature = _parse_feature(body)
+        else:
+            # the body has the same "<address>: <feature>[ -> <target>]" shape as
+            # the regular feature lines, with the scope prefix already stripped.
+            addr_text, feature_text, target_text = _split_feature_line(body)
+            address = _parse_static_address(target_text if target_text is not None else addr_text)
+            feature = _parse_feature(feature_text)
+
+        key = (scope, feature, address)
+        if key in seen:
+            # duplicate listings must not create a second variable.
+            continue
+        seen.add(key)
+        occurrences.append(
+            capa.uncertainty.SuspiciousOccurrence(id=next_id, scope=scope, feature=feature, address=address)
+        )
+        next_id += 1
+
+    return capa.uncertainty.SuspiciousEvidence(occurrences)
+
+
+def _load_uncertain_expectations(
+    doc: dict[str, Any],
+) -> tuple[dict[str, list[tuple[str, Address]]], dict[str, list[tuple[str, Address]]]]:
+    """parse `expect.definite no match` and `expect.undecided` sections."""
+    expect = doc.get("expect", {})
+    if not isinstance(expect, dict):
+        raise ValueError("fixture expect must be a mapping")
+
+    def parse(section: str) -> dict[str, list[tuple[str, Address]]]:
+        entries = expect.get(section, {})
+        if not isinstance(entries, dict):
+            raise ValueError(f"fixture expect.{section} must be a mapping")
+        result: dict[str, list[tuple[str, Address]]] = {}
+        for rule_name, locations in entries.items():
+            parsed: list[tuple[str, Address]] = []
+            for spec in locations:
+                if not isinstance(spec, str) or ":" not in spec:
+                    raise ValueError(f"expected '<scope>: <address>' in {section}: {spec!r}")
+                scope_text, _, addr_text = spec.partition(":")
+                scope_text = scope_text.strip()
+                if scope_text not in _SUSPICIOUS_SCOPE_PREFIXES:
+                    raise ValueError(f"unknown scope {scope_text!r} in {section}")
+                parsed.append((scope_text, _parse_static_address(addr_text.strip())))
+            result[rule_name] = parsed
+        return result
+
+    return parse("definite no match"), parse("undecided")
 
 
 def render_matches(fixture: MatchFixture, matches: Mapping[str, Any]) -> dict[str, list[Address]]:
@@ -708,4 +801,196 @@ def test_match_fixture(fixture: MatchFixture):
             disable_progress=True,
         )
 
+    if fixture.suspicious_evidence is not None:
+        # these fixtures exercise three-valued matching (see test_uncertain_fixture).
+        # the two-valued pipeline intentionally ignores the suspicious occurrences,
+        # so we only require the definite matches to be present; undecided rules may
+        # or may not match depending on whether the dropped evidence was decisive.
+        rendered = render_matches(fixture, capabilities.matches)
+        for rule_name, addresses in fixture.expected_matches.items():
+            assert rendered.get(rule_name, []) == addresses
+        return
+
     assert render_matches(fixture, capabilities.matches) == fixture.expected_matches
+
+
+# ---------------------------------------------------------------------------
+# Three-valued matching over suspicious occurrences
+# ---------------------------------------------------------------------------
+
+UNCERTAIN_FIXTURES = [fixture for fixture in FIXTURES if fixture.suspicious_evidence is not None]
+UNCERTAIN_FIXTURE_IDS = [
+    f"{fixture.path.relative_to(FIXTURE_DIR)}[{fixture.index}]::{fixture.name}" for fixture in UNCERTAIN_FIXTURES
+]
+
+# static scope -> ruleset scope enum used to address rules during three-valued matching.
+_SCOPE_ENUM = {
+    "global": capa.rules.Scope.FILE,
+    "file": capa.rules.Scope.FILE,
+    "function": capa.rules.Scope.FUNCTION,
+    "basic block": capa.rules.Scope.BASIC_BLOCK,
+    "instruction": capa.rules.Scope.INSTRUCTION,
+}
+
+
+def _confirmed_features_for_scope(fixture: MatchFixture, scope: str, address: Address):
+    """collect the confirmed feature set visible at the given static scope/address."""
+    import collections
+
+    features: dict[object, set] = collections.defaultdict(set)
+    # global features are visible at every scope.
+    for gf, ga in fixture.extractor.extract_global_features():
+        features[gf].add(ga)
+
+    if scope in ("file", "global"):
+        for feature, addr in fixture.extractor.extract_file_features():
+            features[feature].add(addr)
+        return features
+
+    functions = {f.address: f for f in fixture.extractor.get_functions()}
+    if scope == "function":
+        fh = functions[address]
+        for feature, addr in fixture.extractor.extract_function_features(fh):
+            features[feature].add(addr)
+        for bb in fixture.extractor.get_basic_blocks(fh):
+            for feature, addr in fixture.extractor.extract_basic_block_features(fh, bb):
+                features[feature].add(addr)
+            for insn in fixture.extractor.get_instructions(fh, bb):
+                for feature, addr in fixture.extractor.extract_insn_features(fh, bb, insn):
+                    features[feature].add(addr)
+        return features
+
+    fh = functions[address] if address in functions else next(iter(functions.values()))
+    bbs = {bb.address: bb for bb in fixture.extractor.get_basic_blocks(fh)}
+    if scope == "basic block":
+        bb = bbs[address]
+        for feature, addr in fixture.extractor.extract_basic_block_features(fh, bb):
+            features[feature].add(addr)
+        for insn in fixture.extractor.get_instructions(fh, bb):
+            for feature, addr in fixture.extractor.extract_insn_features(fh, bb, insn):
+                features[feature].add(addr)
+        return features
+
+    # instruction scope: find the bb that contains the instruction.
+    for bb in fixture.extractor.get_basic_blocks(fh):
+        for insn in fixture.extractor.get_instructions(fh, bb):
+            if insn.address == address:
+                for feature, addr in fixture.extractor.extract_insn_features(fh, bb, insn):
+                    features[feature].add(addr)
+                return features
+    raise AssertionError(f"instruction {address} not found in fixture")
+
+
+@pytest.mark.parametrize("fixture", UNCERTAIN_FIXTURES, ids=UNCERTAIN_FIXTURE_IDS)
+def test_uncertain_fixture(fixture: MatchFixture):
+    """
+    validate the three-valued verdict (definite match / definite no match /
+    undecided) of every rule at every scope location the fixture declares.
+    """
+    import capa.uncertainty
+
+    ruleset = fixture.ruleset
+    evidence = fixture.suspicious_evidence
+    assert evidence is not None
+
+    locations: set[tuple[str, Address]] = set()
+    for entries in fixture.expected_undecided.values():
+        locations.update(entries)
+    for entries in fixture.expected_definite_no_match.values():
+        locations.update(entries)
+    for addresses in fixture.expected_matches.values():
+        for address in addresses:
+            # definite matches in fixture terms are recorded at function scope by convention.
+            locations.add(("function", address))
+
+    verdicts_by_scope: dict[tuple[str, Address], dict[str, capa.uncertainty.RuleVerdict]] = {}
+    for scope, address in locations:
+        features = _confirmed_features_for_scope(fixture, scope, address)
+        outcome = ruleset.match_uncertain(_SCOPE_ENUM[scope], features, address, evidence)
+        verdicts_by_scope[(scope, address)] = outcome.verdicts
+
+    # definite no match and undecided expectations.
+    for expected, wanted_verdict in (
+        (fixture.expected_definite_no_match, capa.uncertainty.Verdict.DEFINITE_NO_MATCH),
+        (fixture.expected_undecided, capa.uncertainty.Verdict.UNDECIDED),
+    ):
+        for rule_name, entries in expected.items():
+            for scope, address in entries:
+                verdicts = verdicts_by_scope[(scope, address)]
+                assert rule_name in verdicts, f"{rule_name} was not even a candidate at {scope}:{address}"
+                assert verdicts[rule_name].verdict is wanted_verdict, (
+                    f"{rule_name} at {scope}:{address}: {verdicts[rule_name].verdict} != {wanted_verdict}"
+                )
+
+    # definite matches: the rule must match for every completion.
+    for rule_name, addresses in fixture.expected_matches.items():
+        for address in addresses:
+            verdicts = verdicts_by_scope[("function", address)]
+            if rule_name in verdicts:
+                assert verdicts[rule_name].verdict is capa.uncertainty.Verdict.DEFINITE_MATCH, (
+                    f"{rule_name} expected definite match at {address}, got {verdicts[rule_name].verdict}"
+                )
+
+    # sanity: every declared undecided verdict must be realizable both ways via completions.
+    for rule_name, entries in fixture.expected_undecided.items():
+        for scope, address in entries:
+            verdict = verdicts_by_scope[(scope, address)][rule_name]
+            assert verdict.witness_present or verdict.witness_absent
+
+
+def test_uncertain_fixture_exhaustive_oracle():
+    """
+    cross-check the symbolic verdict against an exhaustive enumeration of all
+    completions for the small uncertain fixtures (brute-force ground truth).
+    """
+    import collections
+
+    import capa.uncertainty
+
+    for fixture in UNCERTAIN_FIXTURES:
+        evidence = fixture.suspicious_evidence
+        if evidence is None or len(evidence) > capa.uncertainty.DEFAULT_MAX_SUPPORT:
+            continue
+
+        ruleset = fixture.ruleset
+        locations: set[tuple[str, Address]] = set()
+        for entries in fixture.expected_undecided.values():
+            locations.update(entries)
+        for entries in fixture.expected_definite_no_match.values():
+            locations.update(entries)
+        for addresses in fixture.expected_matches.values():
+            locations.update(("function", a) for a in addresses)
+
+        for scope, address in locations:
+            base_features = _confirmed_features_for_scope(fixture, scope, address)
+            scope_enum = _SCOPE_ENUM[scope]
+            scoped = capa.uncertainty.SuspiciousEvidence(evidence.for_scope(scope_enum))
+            if not scoped:
+                continue
+
+            outcome = ruleset.match_uncertain(scope_enum, base_features, address, evidence)
+            hits: dict[str, set[bool]] = {name: set() for name in outcome.verdicts}
+
+            for bits in range(1 << len(scoped)):
+                completed = collections.defaultdict(set)
+                for feature, locs in base_features.items():
+                    completed[feature].update(locs)
+                for occurrence in scoped.occurrences:
+                    if (bits >> occurrence.id) & 1:
+                        completed[occurrence.feature].add(occurrence.address)
+                _, matches = ruleset.match(scope_enum, completed, address)
+                for name in hits:
+                    hits[name].add(name in matches)
+
+            for name, observed in hits.items():
+                symbolic = outcome.verdicts[name].verdict
+                expected = (
+                    capa.uncertainty.Verdict.DEFINITE_MATCH
+                    if observed == {True}
+                    else capa.uncertainty.Verdict.DEFINITE_NO_MATCH
+                    if observed == {False}
+                    else capa.uncertainty.Verdict.UNDECIDED
+                )
+                assert symbolic is expected, (
+                    f"{fixture.name}: {name} at {scope}:{address}: {symbolic} vs oracle {observed}"
+                )

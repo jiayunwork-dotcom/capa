@@ -15,7 +15,7 @@
 
 import copy
 import collections
-from typing import TYPE_CHECKING, Union, Mapping, Iterable, Iterator
+from typing import TYPE_CHECKING, Union, Mapping, Iterable, Iterator, Optional
 
 import capa.perf
 import capa.features.common
@@ -344,3 +344,80 @@ def match(rules: list["capa.rules.Rule"], features: FeatureSet, addr: Address) -
             index_rule_matches(features, rule, [addr])
 
     return (features, results)
+
+
+def match_uncertain(
+    rules: list["capa.rules.Rule"],
+    features: FeatureSet,
+    addr: Address,
+    evidence: "capa.uncertainty.SuspiciousEvidence",
+    max_support: Optional[int] = None,
+    namespaces: Optional[Mapping[str, list["capa.rules.Rule"]]] = None,
+) -> "capa.uncertainty.UncertainOutcome":
+    """
+    three-valued counterpart of :func:`match`.
+
+    evaluate the given (topologically ordered) rules against the confirmed
+    features plus the suspicious occurrences. every rule gets one of:
+
+      - definite match:  true for every completion of the suspicious facts;
+      - definite no match: false for every completion;
+      - undecided:       the verdict depends on the completion (or the budget was cut).
+
+    a rule referenced through ``match`` is resolved from the boolean expression
+    computed for that rule, so every dependency is evaluated against the *same*
+    completion; namespace references are the disjunction of the rules in the
+    namespace. an undecided dependency becomes a dedicated external variable and
+    is never silently treated as present or absent.
+
+    the confirmed feature set is never modified and no suspicious occurrence is
+    dropped: a definite conclusion must hold for every completion.
+    """
+    import capa.uncertainty
+    from capa.uncertainty import Verdict, RuleVerdict, BudgetExceeded, UncertainOutcome
+
+    if max_support is None:
+        max_support = capa.uncertainty.DEFAULT_MAX_SUPPORT
+
+    scope = _scope_of(rules)
+    scoped_evidence = capa.uncertainty.SuspiciousEvidence(evidence.for_scope(scope)) if scope is not None else evidence
+
+    namespace_map: Mapping[str, list[capa.rules.Rule]] = namespaces or {}
+    evaluator = capa.uncertainty.SymbolicEvaluator(
+        features,
+        scoped_evidence,
+        max_support,
+        rule_exprs={},
+        external_reasons={},
+        namespaces=namespace_map,
+        rule_names=frozenset(rule.name for rule in rules),
+    )
+
+    verdicts: dict[str, RuleVerdict] = {}
+    for rule in rules:
+        try:
+            expr = evaluator.evaluate(rule.statement)
+            verdict = capa.uncertainty.verdict_from_expr(expr, evaluator.external_reasons, scoped_evidence)
+        except BudgetExceeded as exc:
+            # keep the rule as an external unknown so dependents do not invent a fact.
+            expr = evaluator._external_variable(str(exc))
+            verdict = RuleVerdict(verdict=Verdict.UNDECIDED, reason=str(exc))
+
+        evaluator.rule_exprs[rule.name] = expr
+        verdicts[rule.name] = verdict
+
+    return UncertainOutcome(
+        verdicts=verdicts,
+        rule_exprs=dict(evaluator.rule_exprs),
+        external_reasons=dict(evaluator.external_reasons),
+        evidence=scoped_evidence,
+    )
+
+
+def _scope_of(rules: list["capa.rules.Rule"]) -> Optional[str]:
+    """best-effort scope label for a topologically ordered rule list (used for evidence filtering)."""
+    for rule in rules:
+        scope = rule.scopes.static or rule.scopes.dynamic
+        if scope is not None:
+            return str(scope.value)
+    return None

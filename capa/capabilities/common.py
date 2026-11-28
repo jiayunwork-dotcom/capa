@@ -70,6 +70,11 @@ class Capabilities:
     matches: MatchResults
     feature_counts: StaticFeatureCounts | DynamicFeatureCounts
     library_functions: Optional[tuple[LibraryFunction, ...]] = None
+    # rule name -> list of (address, three-valued verdict), one entry per scope location
+    # where the rule was a candidate. only populated when matching with suspicious evidence.
+    uncertain_verdicts: Optional[dict[str, list]] = None
+    # the suspicious evidence used for the analysis, retained for result documents and re-runs.
+    suspicious_evidence: Optional[object] = None
 
 
 def find_capabilities(
@@ -84,6 +89,10 @@ def find_capabilities(
         assert not isinstance(extractor, DynamicFeatureExtractor)
         return find_static_capabilities(ruleset, extractor, disable_progress=disable_progress, **kwargs)
     if isinstance(extractor, DynamicFeatureExtractor):
+        # dynamic matching is currently two-valued; reject suspicious evidence explicitly
+        # rather than silently dropping it.
+        if kwargs.get("suspicious_evidence") is not None:
+            raise ValueError("three-valued matching with suspicious evidence is only supported for static analysis")
         return find_dynamic_capabilities(ruleset, extractor, disable_progress=disable_progress, **kwargs)
 
     raise ValueError(f"unexpected extractor type: {extractor.__class__.__name__}")

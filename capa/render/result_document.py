@@ -701,12 +701,62 @@ class RuleMatches(FrozenModel):
     matches: tuple[tuple[frz.Address, Match], ...]
 
 
+class RuleVerdictModel(Model):
+    """
+    one three-valued verdict for a rule at one scope location.
+
+    a definite conclusion holds for every completion of the suspicious facts;
+    an undecided verdict carries the human-readable reason (dependency on
+    suspicious occurrences, or an exceeded solving budget).
+    """
+
+    verdict: Literal["definite match", "definite no match", "undecided"]
+    reason: Optional[str] = None
+    # completion witnesses: occurrence ids that would be present / absent for the shown outcome.
+    witness_present: tuple[int, ...] = ()
+    witness_absent: tuple[int, ...] = ()
+
+
+class SuspiciousOccurrenceModel(Model):
+    id: int
+    scope: str
+    address: frz.Address
+    feature: frzf.Feature
+
+
+class UncertaintyDocument(Model):
+    """
+    the three-valued companion of :class:`ResultDocument`.
+
+    ``evidence`` preserves the suspicious occurrences (their scope, feature and
+    address) so the analysis can be reloaded and re-solved. ``verdicts`` lists,
+    per rule, the verdict at every scope location where the rule was a candidate,
+    including definite no-matches and undecided results that never appear in the
+    regular ``rules`` mapping.
+    """
+
+    evidence: tuple[SuspiciousOccurrenceModel, ...]
+    verdicts: dict[str, tuple[tuple[frz.Address, RuleVerdictModel], ...]]
+    max_support: int
+
+
 class ResultDocument(FrozenModel):
     meta: Metadata
     rules: dict[str, RuleMatches]
+    # present only when the analysis was run with suspicious evidence;
+    # omitted (and excluded from JSON) otherwise, preserving the classic document shape.
+    uncertainty: Optional[UncertaintyDocument] = None
 
     @classmethod
-    def from_capa(cls, meta: Metadata, rules: RuleSet, capabilities: MatchResults) -> "ResultDocument":
+    def from_capa(
+        cls,
+        meta: Metadata,
+        rules: RuleSet,
+        capabilities: MatchResults,
+        uncertain_verdicts=None,
+        suspicious_evidence=None,
+        max_support: Optional[int] = None,
+    ) -> "ResultDocument":
         rule_matches: dict[str, RuleMatches] = {}
         for rule_name, matches in capabilities.items():
             rule = rules[rule_name]
@@ -723,7 +773,44 @@ class ResultDocument(FrozenModel):
                 ),
             )
 
-        return ResultDocument(meta=meta, rules=rule_matches)
+        uncertainty = None
+        if suspicious_evidence is not None:
+            import capa.uncertainty
+
+            evidence_models = tuple(
+                SuspiciousOccurrenceModel(
+                    id=occurrence.id,
+                    scope=occurrence.scope,
+                    address=frz.Address.from_capa(occurrence.address),
+                    feature=frzf.feature_from_capa(occurrence.feature),
+                )
+                for occurrence in suspicious_evidence.occurrences
+            )
+
+            verdict_models: dict[str, tuple[tuple[frz.Address, RuleVerdictModel], ...]] = {}
+            for rule_name, entries in (uncertain_verdicts or {}).items():
+                if rule_name not in rules or rules[rule_name].meta.get("capa/subscope-rule"):
+                    continue
+                verdict_models[rule_name] = tuple(
+                    (
+                        frz.Address.from_capa(address),
+                        RuleVerdictModel(
+                            verdict=verdict.verdict.value,
+                            reason=verdict.reason,
+                            witness_present=tuple(sorted(verdict.witness_present)),
+                            witness_absent=tuple(sorted(verdict.witness_absent)),
+                        ),
+                    )
+                    for address, verdict in entries
+                )
+
+            uncertainty = UncertaintyDocument(
+                evidence=evidence_models,
+                verdicts=verdict_models,
+                max_support=max_support or capa.uncertainty.DEFAULT_MAX_SUPPORT,
+            )
+
+        return ResultDocument(meta=meta, rules=rule_matches, uncertainty=uncertainty)
 
     def to_capa(self) -> tuple[Metadata, "Capabilities"]:
         from capa.capabilities.common import Capabilities
