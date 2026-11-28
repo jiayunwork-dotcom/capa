@@ -1048,13 +1048,13 @@ def main(argv: Optional[list[str]] = None):
         meta.analysis.layout = layout
 
     if args.json:
-        print(capa.render.json.render(meta, rules, capabilities.matches))
+        print(capa.render.json.render(meta, rules, capabilities))
     elif args.vverbose:
-        print(capa.render.vverbose.render(meta, rules, capabilities.matches))
+        print(capa.render.vverbose.render(meta, rules, capabilities))
     elif args.verbose:
-        print(capa.render.verbose.render(meta, rules, capabilities.matches))
+        print(capa.render.verbose.render(meta, rules, capabilities))
     else:
-        print(capa.render.default.render(meta, rules, capabilities.matches))
+        print(capa.render.default.render(meta, rules, capabilities))
     colorama.deinit()
 
     logger.debug("done.")
@@ -1101,7 +1101,7 @@ def ida_main():
         capa.ida.helpers.inform_user_ida_ui("capa encountered warnings during analysis")
 
     colorama.init(strip=True)
-    print(capa.render.default.render(meta, rules, capabilities.matches))
+    print(capa.render.default.render(meta, rules, capabilities))
 
 
 def ghidra_main():
@@ -1152,7 +1152,7 @@ def ghidra_main():
     if has_static_limitation(rules, capabilities, is_standalone=False):
         logger.info("capa encountered warnings during analysis")
 
-    print(capa.render.default.render(meta, rules, capabilities.matches))
+    print(capa.render.default.render(meta, rules, capabilities))
 
 
 if __name__ == "__main__":

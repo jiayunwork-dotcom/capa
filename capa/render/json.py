@@ -14,13 +14,12 @@
 
 import capa.render.result_document as rd
 from capa.rules import RuleSet
-from capa.engine import MatchResults
 
 
 def render(
     meta,
     rules: RuleSet,
-    capabilities: MatchResults,
+    capabilities,
     uncertain_verdicts=None,
     suspicious_evidence=None,
     max_support=None,

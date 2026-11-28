@@ -149,19 +149,39 @@ class SuspiciousEvidence:
 
     def __init__(self, occurrences: Optional[Iterable[SuspiciousOccurrence]] = None):
         # canonical ordering keeps variable ids and every derived table deterministic.
+        #
+        # the ids carried by the occurrences are preserved (rather than reassigned
+        # from zero) so that a caller can round trip reports which use sparse or
+        # shuffled ids: witnesses recorded against an id must keep pointing at the
+        # same occurrence after serialization, regardless of list order.
         deduped: dict[tuple[str, Feature, Address], SuspiciousOccurrence] = {}
-        next_id = 0
+        ids: dict[int, tuple[str, Feature, Address]] = {}
         for occurrence in occurrences or ():
             if not isinstance(occurrence, SuspiciousOccurrence):
                 raise TypeError(f"expected SuspiciousOccurrence, got {type(occurrence).__name__}")
             key = (occurrence.scope, occurrence.feature, occurrence.address)
-            if key not in deduped:
-                deduped[key] = SuspiciousOccurrence(
-                    id=next_id, scope=occurrence.scope, feature=occurrence.feature, address=occurrence.address
+            if key in deduped:
+                # listing the same observation twice never creates a second variable.
+                continue
+
+            occurrence_id = occurrence.id
+            if isinstance(occurrence_id, bool) or not isinstance(occurrence_id, int):
+                raise TypeError(f"suspicious occurrence id must be an integer, got {occurrence_id!r}")
+            if occurrence_id < 0:
+                raise ValueError(f"suspicious occurrence id must be non-negative, got {occurrence_id}")
+            if occurrence_id in ids:
+                raise ValueError(
+                    f"duplicate suspicious occurrence id {occurrence_id}: "
+                    f"already used by {ids[occurrence_id]!r}, cannot reuse for {key!r}"
                 )
-                next_id += 1
+
+            ids[occurrence_id] = key
+            deduped[key] = SuspiciousOccurrence(
+                id=occurrence_id, scope=occurrence.scope, feature=occurrence.feature, address=occurrence.address
+            )
 
         self._occurrences: tuple[SuspiciousOccurrence, ...] = tuple(deduped.values())
+        self._by_id: dict[int, SuspiciousOccurrence] = {occurrence.id: occurrence for occurrence in self._occurrences}
 
     def __len__(self) -> int:
         return len(self._occurrences)
@@ -216,7 +236,7 @@ class SuspiciousEvidence:
         )
 
     def get(self, occurrence_id: int) -> SuspiciousOccurrence:
-        return self._occurrences[occurrence_id]
+        return self._by_id[occurrence_id]
 
     @classmethod
     def from_tuples(cls, scope: str, items: Iterable[tuple[Feature, Address]]) -> SuspiciousEvidence:

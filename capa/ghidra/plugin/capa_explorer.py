@@ -293,7 +293,7 @@ def get_capabilities():
         )
 
     show_monitor_message("rendering results")
-    return capa.render.json.render(meta, rules, capabilities.matches)
+    return capa.render.json.render(meta, rules, capabilities)
 
 
 def get_locations(match_dict):

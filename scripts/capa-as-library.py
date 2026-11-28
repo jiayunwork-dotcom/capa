@@ -192,15 +192,15 @@ def capa_details(rules_path: Path, input_file: Path, output_format="dictionary")
 
     if output_format == "dictionary":
         # ...as python dictionary, simplified as textable but in dictionary
-        doc = rd.ResultDocument.from_capa(meta, rules, capabilities.matches)
+        doc = rd.ResultDocument.from_capa(meta, rules, capabilities)
         capa_output = render_dictionary(doc)
     elif output_format == "json":
         # render results
         # ...as json
-        capa_output = json.loads(capa.render.json.render(meta, rules, capabilities.matches))
+        capa_output = json.loads(capa.render.json.render(meta, rules, capabilities))
     elif output_format == "texttable":
         # ...as human readable text table
-        capa_output = capa.render.default.render(meta, rules, capabilities.matches)
+        capa_output = capa.render.default.render(meta, rules, capabilities)
 
     return capa_output
 

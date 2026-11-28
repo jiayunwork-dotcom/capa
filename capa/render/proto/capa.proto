@@ -335,6 +335,44 @@ message RegexFeature {
 message ResultDocument {
   Metadata meta = 1;
   map <string, RuleMatches> rules = 2;
+  // present only when the analysis was run with suspicious evidence.
+  // readers that predate this field simply ignore it and continue to read
+  // `meta` and `rules` as usual.
+  UncertaintyDocument uncertainty = 3;
+}
+
+// the three-valued companion of ResultDocument: suspicious evidence plus, per
+// rule and scope location, the definite match / definite no match / undecided
+// verdict, its reason, and the completion witnesses.
+message UncertaintyDocument {
+  repeated SuspiciousOccurrence evidence = 1;
+  map <string, RuleVerdicts> verdicts = 2;
+  uint64 max_support = 3;
+}
+
+message SuspiciousOccurrence {
+  uint64 id = 1;
+  string scope = 2;
+  Address address = 3;
+  FeatureNode feature = 4;
+}
+
+message RuleVerdicts {
+  repeated RuleVerdictAtAddress entries = 1;
+}
+
+message RuleVerdictAtAddress {
+  Address address = 1;
+  RuleVerdict verdict = 2;
+}
+
+message RuleVerdict {
+  string verdict = 1;
+  optional string reason = 2;
+  // occurrence ids that this witness keeps / excludes. ids are unique within
+  // the report and may be sparse; both groups point into UncertaintyDocument.evidence.
+  repeated uint64 witness_present = 3;
+  repeated uint64 witness_absent = 4;
 }
 
 message RuleMatches {

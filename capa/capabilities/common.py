@@ -75,6 +75,9 @@ class Capabilities:
     uncertain_verdicts: Optional[dict[str, list]] = None
     # the suspicious evidence used for the analysis, retained for result documents and re-runs.
     suspicious_evidence: Optional[object] = None
+    # the solving budget the analysis ran with (None means the engine default).
+    # retained so a reloaded report can be re-solved with the same budget.
+    max_support: Optional[int] = None
 
 
 def find_capabilities(

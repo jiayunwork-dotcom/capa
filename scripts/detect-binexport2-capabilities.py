@@ -95,7 +95,7 @@ def main(argv=None):
     meta = capa.loader.collect_metadata(argv, args.input_file, input_format, args.rules, extractor, capabilities)
     meta.analysis.layout = capa.loader.compute_layout(rules, extractor, capabilities.matches)
 
-    doc = rd.ResultDocument.from_capa(meta, rules, capabilities.matches)
+    doc = rd.ResultDocument.from_capa(meta, rules, capabilities)
     pb = capa.render.proto.doc_to_pb2(doc)
 
     sys.stdout.buffer.write(pb.SerializeToString(deterministic=True))

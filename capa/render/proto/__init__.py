@@ -577,7 +577,84 @@ def doc_to_pb2(doc: rd.ResultDocument) -> capa_pb2.ResultDocument:
 
     r = capa_pb2.ResultDocument(meta=metadata_to_pb2(doc.meta), rules=rule_matches)
 
+    # only set the field when present: reports without suspicious evidence keep the
+    # classic wire shape, and readers that predate the field ignore it entirely.
+    if doc.uncertainty is not None:
+        r.uncertainty.CopyFrom(uncertainty_to_pb2(doc.uncertainty))
+
     return r
+
+
+def uncertainty_to_pb2(uncertainty: rd.UncertaintyDocument) -> capa_pb2.UncertaintyDocument:
+    # the same boundary check used by the JSON path: never emit a report whose
+    # witnesses are ambiguous or dangle.
+    rd.validate_uncertainty_references(uncertainty.evidence, uncertainty.verdicts)
+
+    verdicts: dict[str, capa_pb2.RuleVerdicts] = {}
+    for rule_name, entries in uncertainty.verdicts.items():
+        verdicts[rule_name] = capa_pb2.RuleVerdicts(
+            entries=[
+                capa_pb2.RuleVerdictAtAddress(
+                    address=addr_to_pb2(address),
+                    verdict=capa_pb2.RuleVerdict(
+                        verdict=verdict.verdict,
+                        reason=verdict.reason,
+                        witness_present=list(verdict.witness_present),
+                        witness_absent=list(verdict.witness_absent),
+                    ),
+                )
+                for address, verdict in entries
+            ]
+        )
+
+    return capa_pb2.UncertaintyDocument(
+        evidence=[
+            capa_pb2.SuspiciousOccurrence(
+                id=occurrence.id,
+                scope=occurrence.scope,
+                address=addr_to_pb2(occurrence.address),
+                feature=feature_to_pb2(occurrence.feature),
+            )
+            for occurrence in uncertainty.evidence
+        ],
+        verdicts=verdicts,
+        max_support=uncertainty.max_support,
+    )
+
+
+def uncertainty_from_pb2(pb: capa_pb2.UncertaintyDocument) -> rd.UncertaintyDocument:
+    evidence = tuple(
+        rd.SuspiciousOccurrenceModel(
+            id=occurrence.id,
+            scope=occurrence.scope,
+            address=addr_from_pb2(occurrence.address),
+            feature=feature_from_pb2(occurrence.feature),
+        )
+        for occurrence in pb.evidence
+    )
+
+    verdicts: dict[str, tuple[tuple[frz.Address, rd.RuleVerdictModel], ...]] = {}
+    for rule_name, entries in pb.verdicts.items():
+        verdicts[rule_name] = tuple(
+            (
+                addr_from_pb2(entry.address),
+                rd.RuleVerdictModel(
+                    verdict=entry.verdict.verdict,
+                    reason=entry.verdict.reason or None,
+                    witness_present=tuple(entry.verdict.witness_present),
+                    witness_absent=tuple(entry.verdict.witness_absent),
+                ),
+            )
+            for entry in entries.entries
+        )
+
+    # the model validator enforces uniqueness and witness -> evidence references,
+    # so a corrupt protobuf report fails here before it is handed back to callers.
+    return rd.UncertaintyDocument(
+        evidence=evidence,
+        verdicts=verdicts,
+        max_support=pb.max_support,
+    )
 
 
 def int_from_pb2(v: capa_pb2.Integer) -> int:
@@ -986,4 +1063,6 @@ def doc_from_pb2(doc: capa_pb2.ResultDocument) -> rd.ResultDocument:
         )
         rule_matches[rule_name] = m
 
-    return rd.ResultDocument(meta=metadata_from_pb2(doc.meta), rules=rule_matches)
+    uncertainty = uncertainty_from_pb2(doc.uncertainty) if doc.HasField("uncertainty") else None
+
+    return rd.ResultDocument(meta=metadata_from_pb2(doc.meta), rules=rule_matches, uncertainty=uncertainty)

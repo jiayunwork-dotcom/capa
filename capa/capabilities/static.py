@@ -387,6 +387,10 @@ def find_static_capabilities(
         tuple(library_functions_list),
         uncertain_verdicts=dict(all_uncertain) if suspicious_evidence is not None else None,
         suspicious_evidence=suspicious_evidence,
+        # record the effective solving budget so a report can be re-solved identically.
+        max_support=(max_support if max_support is not None else capa.uncertainty.DEFAULT_MAX_SUPPORT)
+        if suspicious_evidence is not None
+        else None,
     )
 
 

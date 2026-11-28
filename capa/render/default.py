@@ -23,7 +23,6 @@ import capa.render.utils as rutils
 import capa.render.result_document as rd
 import capa.features.freeze.features as frzf
 from capa.rules import RuleSet
-from capa.engine import MatchResults
 
 
 def bold_markup(s) -> str:
@@ -333,6 +332,6 @@ def render_default(doc: rd.ResultDocument) -> str:
     return capture.get()
 
 
-def render(meta, rules: RuleSet, capabilities: MatchResults) -> str:
+def render(meta, rules: RuleSet, capabilities) -> str:
     doc = rd.ResultDocument.from_capa(meta, rules, capabilities)
     return render_default(doc)

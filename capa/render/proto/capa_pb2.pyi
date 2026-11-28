@@ -1278,20 +1278,171 @@ class ResultDocument(google.protobuf.message.Message):
 
     META_FIELD_NUMBER: builtins.int
     RULES_FIELD_NUMBER: builtins.int
+    UNCERTAINTY_FIELD_NUMBER: builtins.int
     @property
     def meta(self) -> global___Metadata: ...
     @property
     def rules(self) -> google.protobuf.internal.containers.MessageMap[builtins.str, global___RuleMatches]: ...
+    @property
+    def uncertainty(self) -> global___UncertaintyDocument:
+        """present only when the analysis was run with suspicious evidence.
+        readers that predate this field simply ignore it and continue to read
+        `meta` and `rules` as usual.
+        """
+
     def __init__(
         self,
         *,
         meta: global___Metadata | None = ...,
         rules: collections.abc.Mapping[builtins.str, global___RuleMatches] | None = ...,
+        uncertainty: global___UncertaintyDocument | None = ...,
     ) -> None: ...
-    def HasField(self, field_name: typing.Literal["meta", b"meta"]) -> builtins.bool: ...
-    def ClearField(self, field_name: typing.Literal["meta", b"meta", "rules", b"rules"]) -> None: ...
+    def HasField(self, field_name: typing.Literal["meta", b"meta", "uncertainty", b"uncertainty"]) -> builtins.bool: ...
+    def ClearField(self, field_name: typing.Literal["meta", b"meta", "rules", b"rules", "uncertainty", b"uncertainty"]) -> None: ...
 
 global___ResultDocument = ResultDocument
+
+@typing.final
+class UncertaintyDocument(google.protobuf.message.Message):
+    """the three-valued companion of ResultDocument: suspicious evidence plus, per
+    rule and scope location, the definite match / definite no match / undecided
+    verdict, its reason, and the completion witnesses.
+    """
+
+    DESCRIPTOR: google.protobuf.descriptor.Descriptor
+
+    @typing.final
+    class VerdictsEntry(google.protobuf.message.Message):
+        DESCRIPTOR: google.protobuf.descriptor.Descriptor
+
+        KEY_FIELD_NUMBER: builtins.int
+        VALUE_FIELD_NUMBER: builtins.int
+        key: builtins.str
+        @property
+        def value(self) -> global___RuleVerdicts: ...
+        def __init__(
+            self,
+            *,
+            key: builtins.str = ...,
+            value: global___RuleVerdicts | None = ...,
+        ) -> None: ...
+        def HasField(self, field_name: typing.Literal["value", b"value"]) -> builtins.bool: ...
+        def ClearField(self, field_name: typing.Literal["key", b"key", "value", b"value"]) -> None: ...
+
+    EVIDENCE_FIELD_NUMBER: builtins.int
+    VERDICTS_FIELD_NUMBER: builtins.int
+    MAX_SUPPORT_FIELD_NUMBER: builtins.int
+    max_support: builtins.int
+    @property
+    def evidence(self) -> google.protobuf.internal.containers.RepeatedCompositeFieldContainer[global___SuspiciousOccurrence]: ...
+    @property
+    def verdicts(self) -> google.protobuf.internal.containers.MessageMap[builtins.str, global___RuleVerdicts]: ...
+    def __init__(
+        self,
+        *,
+        evidence: collections.abc.Iterable[global___SuspiciousOccurrence] | None = ...,
+        verdicts: collections.abc.Mapping[builtins.str, global___RuleVerdicts] | None = ...,
+        max_support: builtins.int = ...,
+    ) -> None: ...
+    def ClearField(self, field_name: typing.Literal["evidence", b"evidence", "max_support", b"max_support", "verdicts", b"verdicts"]) -> None: ...
+
+global___UncertaintyDocument = UncertaintyDocument
+
+@typing.final
+class SuspiciousOccurrence(google.protobuf.message.Message):
+    DESCRIPTOR: google.protobuf.descriptor.Descriptor
+
+    ID_FIELD_NUMBER: builtins.int
+    SCOPE_FIELD_NUMBER: builtins.int
+    ADDRESS_FIELD_NUMBER: builtins.int
+    FEATURE_FIELD_NUMBER: builtins.int
+    id: builtins.int
+    scope: builtins.str
+    @property
+    def address(self) -> global___Address: ...
+    @property
+    def feature(self) -> global___FeatureNode: ...
+    def __init__(
+        self,
+        *,
+        id: builtins.int = ...,
+        scope: builtins.str = ...,
+        address: global___Address | None = ...,
+        feature: global___FeatureNode | None = ...,
+    ) -> None: ...
+    def HasField(self, field_name: typing.Literal["address", b"address", "feature", b"feature"]) -> builtins.bool: ...
+    def ClearField(self, field_name: typing.Literal["address", b"address", "feature", b"feature", "id", b"id", "scope", b"scope"]) -> None: ...
+
+global___SuspiciousOccurrence = SuspiciousOccurrence
+
+@typing.final
+class RuleVerdicts(google.protobuf.message.Message):
+    DESCRIPTOR: google.protobuf.descriptor.Descriptor
+
+    ENTRIES_FIELD_NUMBER: builtins.int
+    @property
+    def entries(self) -> google.protobuf.internal.containers.RepeatedCompositeFieldContainer[global___RuleVerdictAtAddress]: ...
+    def __init__(
+        self,
+        *,
+        entries: collections.abc.Iterable[global___RuleVerdictAtAddress] | None = ...,
+    ) -> None: ...
+    def ClearField(self, field_name: typing.Literal["entries", b"entries"]) -> None: ...
+
+global___RuleVerdicts = RuleVerdicts
+
+@typing.final
+class RuleVerdictAtAddress(google.protobuf.message.Message):
+    DESCRIPTOR: google.protobuf.descriptor.Descriptor
+
+    ADDRESS_FIELD_NUMBER: builtins.int
+    VERDICT_FIELD_NUMBER: builtins.int
+    @property
+    def address(self) -> global___Address: ...
+    @property
+    def verdict(self) -> global___RuleVerdict: ...
+    def __init__(
+        self,
+        *,
+        address: global___Address | None = ...,
+        verdict: global___RuleVerdict | None = ...,
+    ) -> None: ...
+    def HasField(self, field_name: typing.Literal["address", b"address", "verdict", b"verdict"]) -> builtins.bool: ...
+    def ClearField(self, field_name: typing.Literal["address", b"address", "verdict", b"verdict"]) -> None: ...
+
+global___RuleVerdictAtAddress = RuleVerdictAtAddress
+
+@typing.final
+class RuleVerdict(google.protobuf.message.Message):
+    DESCRIPTOR: google.protobuf.descriptor.Descriptor
+
+    VERDICT_FIELD_NUMBER: builtins.int
+    REASON_FIELD_NUMBER: builtins.int
+    WITNESS_PRESENT_FIELD_NUMBER: builtins.int
+    WITNESS_ABSENT_FIELD_NUMBER: builtins.int
+    verdict: builtins.str
+    reason: builtins.str
+    @property
+    def witness_present(self) -> google.protobuf.internal.containers.RepeatedScalarFieldContainer[builtins.int]:
+        """occurrence ids that this witness keeps / excludes. ids are unique within
+        the report and may be sparse; both groups point into UncertaintyDocument.evidence.
+        """
+
+    @property
+    def witness_absent(self) -> google.protobuf.internal.containers.RepeatedScalarFieldContainer[builtins.int]: ...
+    def __init__(
+        self,
+        *,
+        verdict: builtins.str = ...,
+        reason: builtins.str | None = ...,
+        witness_present: collections.abc.Iterable[builtins.int] | None = ...,
+        witness_absent: collections.abc.Iterable[builtins.int] | None = ...,
+    ) -> None: ...
+    def HasField(self, field_name: typing.Literal["_reason", b"_reason", "reason", b"reason"]) -> builtins.bool: ...
+    def ClearField(self, field_name: typing.Literal["_reason", b"_reason", "reason", b"reason", "verdict", b"verdict", "witness_absent", b"witness_absent", "witness_present", b"witness_present"]) -> None: ...
+    def WhichOneof(self, oneof_group: typing.Literal["_reason", b"_reason"]) -> typing.Literal["reason"] | None: ...
+
+global___RuleVerdict = RuleVerdict
 
 @typing.final
 class RuleMatches(google.protobuf.message.Message):

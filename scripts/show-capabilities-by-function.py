@@ -158,7 +158,7 @@ def main(argv=None):
         if not (args.verbose or args.vverbose or args.json):
             return capa.main.E_FILE_LIMITATION
 
-    doc = rd.ResultDocument.from_capa(meta, rules, capabilities.matches)
+    doc = rd.ResultDocument.from_capa(meta, rules, capabilities)
     print(render_matches_by_function(doc))
     colorama.deinit()
 

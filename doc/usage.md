@@ -48,3 +48,56 @@ Set the environment variable `CAPA_SAVE_WORKSPACE` to instruct the underlying an
 cache its intermediate results to the file system. For example, vivisect will create `.viv` files.
 Subsequently, capa may run faster when reprocessing the same input file.
 This is particularly useful during rule development as you repeatedly test a rule against a known sample.
+
+## suspicious evidence and three-valued verdicts
+
+When static analysis cannot confirm a fact (for example, a decoded call target or a
+reconstructed string), capa can keep it as a *suspicious occurrence* instead of treating
+it as a confirmed feature or dropping it. For each rule at each scope location it then
+reports one of three verdicts:
+
+- `definite match`: true for every completion that keeps or drops the suspicious occurrences,
+- `definite no match`: false for every completion,
+- `undecided`: true for some completions and false for others, or the solver's support
+  budget was exceeded (the verdict carries a `reason`).
+
+These verdicts are stored in the optional `uncertainty` section of the result document,
+alongside the evidence itself (id, scope, address, feature), the solving budget
+(`max_support`), and per-verdict *witnesses*. Each witness has two id groups:
+`witness_present` / `witness_absent`, listing the suspicious occurrences that the
+witness keeps / excludes. Ids are unique within one report (gaps are allowed) and are
+never re-assigned by reordering the evidence list, so a witness keeps pointing at the
+same evidence after a JSON or protobuf round trip.
+
+Reports that were produced without suspicious evidence keep the classic shape: the
+`uncertainty` key is omitted from JSON and the field is absent from the protobuf wire
+format, so older capa readers continue to read the metadata and ordinary matches.
+
+### report round trips
+
+`ResultDocument.to_capa()` reloads a report into a
+`capa.capabilities.common.Capabilities` object, including the three-valued verdicts,
+evidence and solving budget, and `ResultDocument.from_capa()` writes it back out:
+
+```python
+from pathlib import Path
+
+import capa.rules
+import capa.render.proto
+import capa.render.result_document as rd
+
+doc = rd.ResultDocument.from_file(Path("report.json"))
+meta, capabilities = doc.to_capa()
+
+# capabilities.uncertain_verdicts: rule -> [(address, RuleVerdict)]
+# capabilities.suspicious_evidence: the suspicious occurrences, with their ids
+# capabilities.max_support: the budget the analysis ran with
+
+restored = rd.ResultDocument.from_capa(meta, ruleset, capabilities)
+```
+
+The same information survives the protobuf format via
+`capa.render.proto.doc_to_pb2(doc)` and `capa.render.proto.doc_from_pb2(pb)`.
+A report with duplicate evidence ids, a witness that lists one id as both present and
+absent, or a witness that references an evidence id not present in the report is
+rejected with a `ValueError` before it is delivered.

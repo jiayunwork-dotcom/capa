@@ -41,7 +41,6 @@ import capa.features.freeze as frz
 import capa.features.address
 import capa.render.result_document as rd
 from capa.rules import RuleSet
-from capa.engine import MatchResults
 from capa.helpers import assert_never
 from capa.render.utils import Console
 
@@ -395,5 +394,5 @@ def render_verbose(doc: rd.ResultDocument):
     return capture.get()
 
 
-def render(meta, rules: RuleSet, capabilities: MatchResults) -> str:
+def render(meta, rules: RuleSet, capabilities) -> str:
     return render_verbose(rd.ResultDocument.from_capa(meta, rules, capabilities))

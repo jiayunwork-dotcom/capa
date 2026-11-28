@@ -18,10 +18,11 @@ from enum import Enum
 from typing import TYPE_CHECKING, Union, Literal, Optional, TypeAlias
 from pathlib import Path
 
-from pydantic import Field, BaseModel, ConfigDict
+from pydantic import Field, BaseModel, ConfigDict, model_validator
 
 import capa.rules
 import capa.engine
+import capa.uncertainty
 import capa.features.common
 import capa.features.freeze as frz
 import capa.features.address
@@ -147,7 +148,9 @@ class Flavor(str, Enum):
 class Metadata(Model):
     timestamp: datetime.datetime
     version: str
-    argv: Optional[tuple[str, ...]]
+    # may be omitted by `exclude_none=True` (e.g. when capa runs without argv),
+    # so a serialized document must still validate when the field is absent.
+    argv: Optional[tuple[str, ...]] = None
     sample: Sample
     flavor: Flavor
     analysis: Analysis
@@ -668,7 +671,7 @@ class RuleMetadata(FrozenModel):
         return cls(
             name=rule.meta.get("name"),
             namespace=rule.meta.get("namespace"),
-            authors=rule.meta.get("authors"),
+            authors=rule.meta.get("authors", ()),
             scopes=capa.rules.Scopes.from_dict(rule.meta.get("scopes")),
             attack=tuple(map(AttackSpec.from_str, rule.meta.get("att&ck", []))),  # type: ignore  # Pydantic alias att&ck; populate_by_name=True
             mbc=tuple(map(MBCSpec.from_str, rule.meta.get("mbc", []))),
@@ -724,6 +727,61 @@ class SuspiciousOccurrenceModel(Model):
     feature: frzf.Feature
 
 
+def validate_uncertainty_references(
+    evidence: tuple["SuspiciousOccurrenceModel", ...],
+    verdicts: dict[str, tuple[tuple[frz.Address, "RuleVerdictModel"], ...]],
+) -> None:
+    """
+    shared integrity check for the uncertainty side-channel.
+
+    one boundary guards every entry point (JSON load, ``from_capa``, ``to_capa``,
+    protobuf read and write):
+      - evidence ids are unique within the report (they may be sparse),
+      - a witness never lists the same id as both present and absent,
+      - every witness id resolves to an evidence entry of this report.
+
+    raises ``ValueError`` when a report would be delivered with dangling or
+    contradictory references.
+    """
+    ids: set[int] = set()
+    seen_observations: dict[tuple, int] = {}
+    for entry in evidence:
+        if entry.id < 0:
+            raise ValueError(f"suspicious evidence id must be non-negative, got {entry.id}")
+        if entry.id in ids:
+            raise ValueError(f"duplicate suspicious evidence id {entry.id}")
+        ids.add(entry.id)
+
+        # one observation carries exactly one id; otherwise the report collapses two
+        # labels onto one boolean variable when it is reloaded.
+        key = (entry.scope, entry.feature, entry.address)
+        if key in seen_observations:
+            raise ValueError(
+                f"suspicious evidence id {entry.id} repeats the observation already recorded "
+                f"under id {seen_observations[key]}"
+            )
+        seen_observations[key] = entry.id
+
+    for rule_name, entries in verdicts.items():
+        for address, verdict in entries:
+            both = set(verdict.witness_present) & set(verdict.witness_absent)
+            if both:
+                raise ValueError(
+                    f"rule {rule_name!r} at {address!r}: witness id(s) {sorted(both)} listed as both present and absent"
+                )
+            for group_name, group in (("present", verdict.witness_present), ("absent", verdict.witness_absent)):
+                missing = sorted(set(group) - ids)
+                if missing:
+                    raise ValueError(
+                        f"rule {rule_name!r} at {address!r}: witness ({group_name}) references "
+                        f"unknown evidence id(s) {missing}"
+                    )
+            if len(set(verdict.witness_present)) != len(verdict.witness_present) or len(
+                set(verdict.witness_absent)
+            ) != len(verdict.witness_absent):
+                raise ValueError(f"rule {rule_name!r} at {address!r}: witness ids must not repeat")
+
+
 class UncertaintyDocument(Model):
     """
     the three-valued companion of :class:`ResultDocument`.
@@ -733,11 +791,19 @@ class UncertaintyDocument(Model):
     per rule, the verdict at every scope location where the rule was a candidate,
     including definite no-matches and undecided results that never appear in the
     regular ``rules`` mapping.
+
+    evidence ids are unique within one document (they may be sparse), and every
+    witness id must resolve to one of those evidence entries.
     """
 
     evidence: tuple[SuspiciousOccurrenceModel, ...]
     verdicts: dict[str, tuple[tuple[frz.Address, RuleVerdictModel], ...]]
     max_support: int
+
+    @model_validator(mode="after")
+    def check_witness_references(self) -> "UncertaintyDocument":
+        validate_uncertainty_references(self.evidence, self.verdicts)
+        return self
 
 
 class ResultDocument(FrozenModel):
@@ -752,11 +818,31 @@ class ResultDocument(FrozenModel):
         cls,
         meta: Metadata,
         rules: RuleSet,
-        capabilities: MatchResults,
+        capabilities,
         uncertain_verdicts=None,
         suspicious_evidence=None,
         max_support: Optional[int] = None,
     ) -> "ResultDocument":
+        """
+        build a result document from the engine output.
+
+        ``capabilities`` may be either the classic ``MatchResults`` mapping or a
+        :class:`capa.capabilities.common.Capabilities` instance. in the latter
+        case the uncertainty side-channel (verdicts, suspicious evidence, and the
+        solving budget) is carried into the document automatically, so a report
+        can be re-serialized without losing anything.
+        """
+        from capa.capabilities.common import Capabilities
+
+        if isinstance(capabilities, Capabilities):
+            if uncertain_verdicts is None:
+                uncertain_verdicts = capabilities.uncertain_verdicts
+            if suspicious_evidence is None:
+                suspicious_evidence = capabilities.suspicious_evidence
+            if max_support is None:
+                max_support = capabilities.max_support
+            capabilities = capabilities.matches
+
         rule_matches: dict[str, RuleMatches] = {}
         for rule_name, matches in capabilities.items():
             rule = rules[rule_name]
@@ -775,8 +861,6 @@ class ResultDocument(FrozenModel):
 
         uncertainty = None
         if suspicious_evidence is not None:
-            import capa.uncertainty
-
             evidence_models = tuple(
                 SuspiciousOccurrenceModel(
                     id=occurrence.id,
@@ -807,7 +891,7 @@ class ResultDocument(FrozenModel):
             uncertainty = UncertaintyDocument(
                 evidence=evidence_models,
                 verdicts=verdict_models,
-                max_support=max_support or capa.uncertainty.DEFAULT_MAX_SUPPORT,
+                max_support=(max_support if max_support is not None else capa.uncertainty.DEFAULT_MAX_SUPPORT),
             )
 
         return ResultDocument(meta=meta, rules=rule_matches, uncertainty=uncertainty)
@@ -830,12 +914,58 @@ class ResultDocument(FrozenModel):
 
                 matches[rule_name].append((addr.to_capa(), result))
 
+        uncertain_verdicts = None
+        suspicious_evidence = None
+        max_support = None
+        if self.uncertainty is not None:
+            # same boundary as the JSON/protobuf loaders: refuse to hand back a
+            # Capabilities object whose witnesses dangle or are ambiguous.
+            validate_uncertainty_references(self.uncertainty.evidence, self.uncertainty.verdicts)
+
+            suspicious_evidence = capa.uncertainty.SuspiciousEvidence(
+                capa.uncertainty.SuspiciousOccurrence(
+                    id=entry.id,
+                    scope=entry.scope,
+                    feature=entry.feature.to_capa(),
+                    address=entry.address.to_capa(),
+                )
+                for entry in self.uncertainty.evidence
+            )
+
+            uncertain_verdicts = {
+                rule_name: [
+                    (
+                        address.to_capa(),
+                        capa.uncertainty.RuleVerdict(
+                            verdict=capa.uncertainty.Verdict(verdict.verdict),
+                            reason=verdict.reason,
+                            witness_present=frozenset(verdict.witness_present),
+                            witness_absent=frozenset(verdict.witness_absent),
+                        ),
+                    )
+                    for address, verdict in entries
+                ]
+                for rule_name, entries in self.uncertainty.verdicts.items()
+            }
+            max_support = self.uncertainty.max_support
+
         if isinstance(self.meta.analysis, StaticAnalysis):
             capabilities = Capabilities(
-                matches, self.meta.analysis.feature_counts, self.meta.analysis.library_functions
+                matches,
+                self.meta.analysis.feature_counts,
+                self.meta.analysis.library_functions,
+                uncertain_verdicts=uncertain_verdicts,
+                suspicious_evidence=suspicious_evidence,
+                max_support=max_support,
             )
         elif isinstance(self.meta.analysis, DynamicAnalysis):
-            capabilities = Capabilities(matches, self.meta.analysis.feature_counts)
+            capabilities = Capabilities(
+                matches,
+                self.meta.analysis.feature_counts,
+                uncertain_verdicts=uncertain_verdicts,
+                suspicious_evidence=suspicious_evidence,
+                max_support=max_support,
+            )
         else:
             assert_never(self.meta.analysis)
 

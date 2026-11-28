@@ -335,6 +335,11 @@ class SuspiciousFeature(HashableModel):
     as a completion-dependent variable rather than a fact.
     """
 
+    #: the occurrence id used by report witnesses. omitted from serialized output
+    #: when unset (the enclosing freeze is written with `exclude_none=True`), so
+    #: freeze files written before ids were retained keep their exact form; such
+    #: entries fall back to their list position on load.
+    id: Optional[int] = None
     scope: str
     address: Address
     feature: Feature
@@ -373,6 +378,7 @@ def _suspicious_from_capa(evidence) -> Optional[SuspiciousFeatures]:
     return SuspiciousFeatures(
         features=tuple(
             SuspiciousFeature(
+                id=occurrence.id,
                 scope=occurrence.scope,
                 address=Address.from_capa(occurrence.address),
                 feature=feature_from_capa(occurrence.feature),
@@ -391,7 +397,8 @@ def _suspicious_to_capa(model: Optional[SuspiciousFeatures]):
 
     return capa.uncertainty.SuspiciousEvidence(
         capa.uncertainty.SuspiciousOccurrence(
-            id=i,
+            # fall back to the list position for older files without explicit ids.
+            id=entry.id if entry.id is not None else i,
             scope=entry.scope,
             feature=entry.feature.to_capa(),
             address=entry.address.to_capa(),

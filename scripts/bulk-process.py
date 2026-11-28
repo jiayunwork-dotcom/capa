@@ -144,7 +144,7 @@ def get_capa_results(args):
     meta = capa.loader.collect_metadata(argv, args.input_file, format_, [], extractor, capabilities)
     meta.analysis.layout = capa.loader.compute_layout(rules, extractor, capabilities.matches)
 
-    doc = rd.ResultDocument.from_capa(meta, rules, capabilities.matches)
+    doc = rd.ResultDocument.from_capa(meta, rules, capabilities)
     return {"path": input_file, "status": "ok", "ok": doc.model_dump()}
 
 
